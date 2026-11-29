@@ -198,27 +198,29 @@ export function HomePage() {
 
   const { expenses, budgets, state, syncStatus, refreshRemote, commit } = useExpenses(activeSync);
 
-  // Detect `#sync=...` invite links so friends can join the shared room with 1 tap.
+  // Detect `#room=<code>` or `#sync=...` invite links so friends can join the shared room with 1 tap.
   useEffect(() => {
     const checkHash = async () => {
-      if (typeof location === "undefined" || !location.hash.includes("sync=")) return;
+      if (typeof location === "undefined" || (!location.hash.includes("room=") && !location.hash.includes("sync="))) {
+        return;
+      }
       const invited = parseShareHash(location.hash);
       history.replaceState(null, "", location.pathname + location.search);
       if (!invited) return;
       const ok = await confirm({
         title: t("syncJoinConfirmTitle"),
-        description: t("syncJoinConfirmDesc", { r: invited.room }),
+        description: t("syncJoinConfirmDesc", { r: invited.cfg.room }),
         confirmLabel: t("syncJoinAction"),
         cancelLabel: t("cancel"),
       });
       if (!ok) return;
       updateSettings({
         syncOn: true,
-        supabaseUrl: invited.url,
-        supabaseAnonKey: invited.anonKey,
-        roomCode: invited.room,
+        supabaseUrl: invited.customServer ? invited.cfg.url : "",
+        supabaseAnonKey: invited.customServer ? invited.cfg.anonKey : "",
+        roomCode: invited.cfg.room,
       });
-      toast.success(t("syncJoinedToast", { r: invited.room }));
+      toast.success(t("syncJoinedToast", { r: invited.cfg.room }));
     };
     void checkHash();
     window.addEventListener("hashchange", checkHash);
@@ -304,6 +306,17 @@ export function HomePage() {
         </div>
         <div className="flex items-center gap-1">
           <MonthSwitcher month={month} onChange={setMonth} />
+          {!activeSync && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1 rounded-full bg-lime-800 px-2.5 text-xs font-semibold text-lime-50 hover:bg-lime-700 hover:text-lime-50 focus-visible:ring-lime-300"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Users className="size-3.5" aria-hidden="true" />
+              <span className="hidden min-[380px]:inline">{t("syncQuickBtn")}</span>
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon"
@@ -1698,132 +1711,37 @@ function SyncSettings({
       />
       {settings.syncOn && (
         <>
-          <details className="rounded-xl border bg-card p-2.5" open={!settings.supabaseUrl.trim() ? true : undefined}>
-            <summary className="cursor-pointer text-xs font-semibold text-emerald-900">
-              {t("syncSqlTitle")}
-            </summary>
-            <div className="mt-2 space-y-1.5 text-xs text-muted-foreground">
-              <p>
-                <a
-                  href="https://supabase.com/dashboard"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline underline-offset-2"
-                >
-                  {t("syncSqlStep1")}
-                  <ExternalLink className="size-3" aria-hidden="true" />
-                </a>
-              </p>
-              <p>{t("syncSqlStep2")}</p>
-              <p>{t("syncSqlStep3")}</p>
-              <pre className="max-h-32 overflow-auto rounded-lg border bg-muted/50 p-2 font-mono text-[10.5px] whitespace-pre">
-                {SUPABASE_SETUP_SQL}
-              </pre>
-              <Button
+          <div className="space-y-1.5 rounded-xl border bg-card p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="sb-room">{t("syncRoom")}</Label>
+              <button
                 type="button"
-                variant="outline"
-                size="sm"
-                className="w-full gap-1.5"
                 onClick={() => {
-                  void navigator.clipboard
-                    ?.writeText(SUPABASE_SETUP_SQL)
-                    .then(() => toast.success(t("syncSqlCopied")))
-                    .catch(() => undefined);
+                  onChange({ roomCode: generateRoomCode() });
+                  setTest({ state: "idle" });
                 }}
+                className="text-xs font-semibold text-emerald-800 underline underline-offset-2 hover:text-emerald-950"
               >
-                <Copy className="size-3.5" aria-hidden="true" />
-                {t("syncCopySql")}
-              </Button>
+                {t("syncRandomRoom")}
+              </button>
             </div>
-          </details>
-
-          <div className="space-y-2.5 rounded-xl border bg-card p-2.5">
-            <div className="space-y-1">
-              <Label htmlFor="sb-url">{t("syncUrl")}</Label>
-              <Input
-                id="sb-url"
-                inputMode="url"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder={t("syncUrlPh")}
-                value={settings.supabaseUrl}
-                onChange={(e) => {
-                  onChange({ supabaseUrl: e.target.value });
-                  setTest({ state: "idle" });
-                }}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="sb-key">{t("syncAnonKey")}</Label>
-              <Input
-                id="sb-key"
-                type="password"
-                autoCapitalize="off"
-                autoCorrect="off"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={t("syncAnonKeyPh")}
-                value={settings.supabaseAnonKey}
-                onChange={(e) => {
-                  onChange({ supabaseAnonKey: e.target.value });
-                  setTest({ state: "idle" });
-                }}
-              />
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="sb-room">{t("syncRoom")}</Label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChange({ roomCode: generateRoomCode() });
-                    setTest({ state: "idle" });
-                  }}
-                  className="text-xs font-semibold text-emerald-800 underline underline-offset-2 hover:text-emerald-950"
-                >
-                  {t("syncRandomRoom")}
-                </button>
-              </div>
-              <Input
-                id="sb-room"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder={t("syncRoomPh")}
-                value={settings.roomCode}
-                onChange={(e) => {
-                  onChange({ roomCode: e.target.value });
-                  setTest({ state: "idle" });
-                }}
-              />
-              <p className="text-xs text-muted-foreground">{t("syncRoomHint")}</p>
-            </div>
+            <Input
+              id="sb-room"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder={t("syncRoomPh")}
+              value={settings.roomCode}
+              onChange={(e) => {
+                onChange({ roomCode: e.target.value });
+                setTest({ state: "idle" });
+              }}
+            />
+            <p className="text-xs text-muted-foreground">{t("syncRoomHint")}</p>
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full bg-card"
-            disabled={test.state === "busy"}
-            onClick={() => void runTest()}
-          >
-            {test.state === "busy" ? t("syncTesting") : t("syncTestBtn")}
-          </Button>
-
-          {test.state !== "idle" && test.state !== "busy" && (
-            <p
-              role="status"
-              className={cn("text-xs font-medium", test.state === "ok" ? "text-emerald-800" : "text-amber-800")}
-            >
-              {test.state === "ok"
-                ? t("syncTestOk", { r: settings.roomCode.trim() })
-                : t("syncTestFail", { r: test.reason ?? "" })}
-            </p>
-          )}
-
           {validCfg && (
-            <div className="space-y-2 pt-1">
+            <div className="space-y-2">
               <Button
                 type="button"
                 className="w-full gap-2 bg-emerald-800 text-white hover:bg-emerald-900"
@@ -1853,6 +1771,110 @@ function SyncSettings({
               )}
             </div>
           )}
+
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full bg-card"
+            disabled={test.state === "busy"}
+            onClick={() => void runTest()}
+          >
+            {test.state === "busy" ? t("syncTesting") : t("syncTestBtn")}
+          </Button>
+
+          {test.state !== "idle" && test.state !== "busy" && (
+            <p
+              role="status"
+              className={cn("text-xs font-medium", test.state === "ok" ? "text-emerald-800" : "text-amber-800")}
+            >
+              {test.state === "ok"
+                ? t("syncTestOk", { r: settings.roomCode.trim() })
+                : t("syncTestFail", { r: test.reason ?? "" })}
+            </p>
+          )}
+
+          <details
+            className="rounded-xl border bg-card p-2.5"
+            open={settings.supabaseUrl.trim() || settings.supabaseAnonKey.trim() ? true : undefined}
+          >
+            <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+              {t("syncCustomServer")}
+            </summary>
+            <div className="mt-2.5 space-y-2.5">
+              <p className="text-xs text-muted-foreground">{t("syncCustomServerHint")}</p>
+              <div className="space-y-1">
+                <Label htmlFor="sb-url">{t("syncUrl")}</Label>
+                <Input
+                  id="sb-url"
+                  inputMode="url"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder={t("syncUrlPh")}
+                  value={settings.supabaseUrl}
+                  onChange={(e) => {
+                    onChange({ supabaseUrl: e.target.value });
+                    setTest({ state: "idle" });
+                  }}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="sb-key">{t("syncAnonKey")}</Label>
+                <Input
+                  id="sb-key"
+                  type="password"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={t("syncAnonKeyPh")}
+                  value={settings.supabaseAnonKey}
+                  onChange={(e) => {
+                    onChange({ supabaseAnonKey: e.target.value });
+                    setTest({ state: "idle" });
+                  }}
+                />
+              </div>
+              <details className="rounded-lg border p-2">
+                <summary className="cursor-pointer text-xs font-semibold text-emerald-900">
+                  {t("syncSqlTitle")}
+                </summary>
+                <div className="mt-2 space-y-1.5 text-xs text-muted-foreground">
+                  <p>
+                    <a
+                      href="https://supabase.com/dashboard"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline underline-offset-2"
+                    >
+                      {t("syncSqlStep1")}
+                      <ExternalLink className="size-3" aria-hidden="true" />
+                    </a>
+                  </p>
+                  <p>{t("syncSqlStep2")}</p>
+                  <p>{t("syncSqlStep3")}</p>
+                  <pre className="max-h-32 overflow-auto rounded-lg border bg-muted/50 p-2 font-mono text-[10.5px] whitespace-pre">
+                    {SUPABASE_SETUP_SQL}
+                  </pre>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full gap-1.5"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(SUPABASE_SETUP_SQL)
+                        .then(() => toast.success(t("syncSqlCopied")))
+                        .catch(() => undefined);
+                    }}
+                  >
+                    <Copy className="size-3.5" aria-hidden="true" />
+                    {t("syncCopySql")}
+                  </Button>
+                </div>
+              </details>
+            </div>
+          </details>
         </>
       )}
     </div>
