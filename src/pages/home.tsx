@@ -46,6 +46,7 @@ import {
   pullRoomState,
   pushBudgets,
   pushExpenses,
+  pushRoomGeminiKey,
   subscribeRoom,
   SUPABASE_SETUP_SQL,
   SyncError,
@@ -101,6 +102,7 @@ function useExpenses(syncCfg: SyncConfig | null) {
   const initial = useMemo(() => loadData(), []);
   const [expenses, setExpenses] = useState<Expense[]>(initial.expenses);
   const [budgets, setBudgets] = useState<Budgets>(initial.budgets);
+  const [roomGeminiKey, setRoomGeminiKey] = useState("");
   const [state, setState] = useState<SaveState>(
     initial.ok ? "ok" : initial.reason === "unreadable" ? "unreadable" : "failed",
   );
@@ -125,6 +127,7 @@ function useExpenses(syncCfg: SyncConfig | null) {
       const remote = await pullRoomState(cfg);
       setExpenses(remote.expenses);
       setBudgets(remote.budgets);
+      setRoomGeminiKey(remote.geminiKey);
       if (!blocked.current) saveData(remote.expenses, remote.budgets);
       setSyncStatus("live");
     } catch {
@@ -135,6 +138,7 @@ function useExpenses(syncCfg: SyncConfig | null) {
   useEffect(() => {
     if (!syncCfg) {
       setSyncStatus("off");
+      setRoomGeminiKey("");
       return;
     }
     void refreshRemote(syncCfg);
@@ -162,7 +166,7 @@ function useExpenses(syncCfg: SyncConfig | null) {
     [expenses, budgets],
   );
 
-  return { expenses, budgets, state, syncStatus, refreshRemote, commit };
+  return { expenses, budgets, roomGeminiKey, state, syncStatus, refreshRemote, commit };
 }
 
 /* ======================= Page ======================= */
@@ -196,7 +200,19 @@ export function HomePage() {
     [settings.syncOn, settings.supabaseUrl, settings.supabaseAnonKey, settings.roomCode],
   );
 
-  const { expenses, budgets, state, syncStatus, refreshRemote, commit } = useExpenses(activeSync);
+  const { expenses, budgets, roomGeminiKey, state, syncStatus, refreshRemote, commit } = useExpenses(activeSync);
+  const effectiveAiKey = settings.aiKey.trim() || roomGeminiKey.trim();
+
+  // Whenever the room owner has a local Gemini API key and the room doesn't have it yet (or it changed),
+  // automatically sync that key to the shared room so invited friends can scan receipts immediately!
+  useEffect(() => {
+    const localKey = settings.aiKey.trim();
+    if (!activeSync || syncStatus !== "live" || !localKey || localKey === roomGeminiKey) return;
+    const timer = setTimeout(() => {
+      void pushRoomGeminiKey(activeSync, localKey).catch(() => undefined);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [activeSync, syncStatus, settings.aiKey, roomGeminiKey]);
 
   // Detect `#room=<code>` or `#sync=...` invite links so friends can join the shared room with 1 tap.
   useEffect(() => {
@@ -391,7 +407,7 @@ export function HomePage() {
         </div>
       )}
 
-      {settings.aiOn && !settings.aiKey.trim() && (
+      {settings.aiOn && !effectiveAiKey && !(activeSync && syncStatus === "syncing") && (
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
@@ -455,7 +471,7 @@ export function HomePage() {
         initial={editor?.expense}
         history={expenses}
         ocrLang={settings.ocrLang}
-        ai={settings.aiOn ? { apiKey: settings.aiKey, model: settings.aiModel } : null}
+        ai={settings.aiOn ? { apiKey: effectiveAiKey, model: settings.aiModel } : null}
         onClose={() => setEditor(null)}
         onSave={save}
         onDelete={remove}
@@ -466,6 +482,8 @@ export function HomePage() {
         onOpenChange={setSettingsOpen}
         settings={settings}
         onChange={updateSettings}
+        roomGeminiKey={roomGeminiKey}
+        activeRoom={activeSync?.room}
         expenses={expenses}
         budgets={budgets}
         onSyncNow={async (cfg) => {
@@ -1404,6 +1422,8 @@ function SettingsSheet({
   onOpenChange,
   settings,
   onChange,
+  roomGeminiKey,
+  activeRoom,
   expenses,
   budgets,
   onSyncNow,
@@ -1413,6 +1433,8 @@ function SettingsSheet({
   onOpenChange: (o: boolean) => void;
   settings: Settings;
   onChange: (patch: Partial<Settings>) => void;
+  roomGeminiKey: string;
+  activeRoom?: string;
   expenses: Expense[];
   budgets: Budgets;
   onSyncNow: (cfg: SyncConfig) => Promise<void>;
@@ -1429,7 +1451,12 @@ function SettingsSheet({
           <SheetDescription className="sr-only">{t("language")}</SheetDescription>
         </SheetHeader>
         <div className="space-y-5 px-4 pb-6">
-          <AiSettings settings={settings} onChange={onChange} />
+          <AiSettings
+            settings={settings}
+            onChange={onChange}
+            roomGeminiKey={roomGeminiKey}
+            activeRoom={activeRoom}
+          />
           <SyncSettings
             settings={settings}
             onChange={onChange}
@@ -1476,16 +1503,28 @@ function SettingsSheet({
   );
 }
 
-function AiSettings({ settings, onChange }: { settings: Settings; onChange: (patch: Partial<Settings>) => void }) {
+function AiSettings({
+  settings,
+  onChange,
+  roomGeminiKey,
+  activeRoom,
+}: {
+  settings: Settings;
+  onChange: (patch: Partial<Settings>) => void;
+  roomGeminiKey: string;
+  activeRoom?: string;
+}) {
   const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "nokey" | "fail"; reason?: string; model?: string }>({ state: "idle" });
+  const effectiveKey = settings.aiKey.trim() || roomGeminiKey.trim();
+  const usingRoomKey = !settings.aiKey.trim() && !!roomGeminiKey.trim();
   const runTest = async () => {
-    if (!settings.aiKey.trim()) {
+    if (!effectiveKey) {
       setTest({ state: "nokey" });
       return;
     }
     setTest({ state: "busy" });
     try {
-      const r = await checkGeminiKey(settings.aiKey, settings.aiModel);
+      const r = await checkGeminiKey(effectiveKey, settings.aiModel);
       setTest({ state: "ok", model: r.model });
     } catch (e) {
       setTest({ state: "fail", reason: t(`aiErr_${e instanceof AiError ? e.code : "failed"}` as TKey) });
@@ -1505,6 +1544,12 @@ function AiSettings({ settings, onChange }: { settings: Settings; onChange: (pat
       />
       {settings.aiOn && (
         <>
+          {usingRoomKey && activeRoom && (
+            <p className="flex items-center gap-1.5 rounded-xl border border-lime-700 bg-lime-200/70 px-2.5 py-2 text-xs font-semibold text-lime-950">
+              <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("aiRoomKeyActive", { r: activeRoom })}</span>
+            </p>
+          )}
           <div className="space-y-1.5 rounded-xl border bg-card p-2.5">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="ai-key">{t("aiKey")}</Label>
@@ -1525,14 +1570,16 @@ function AiSettings({ settings, onChange }: { settings: Settings; onChange: (pat
               autoCorrect="off"
               autoComplete="off"
               spellCheck={false}
-              placeholder={t("aiKeyPh")}
+              placeholder={usingRoomKey ? "•••••••••••••••• (đã có từ phòng chung)" : t("aiKeyPh")}
               value={settings.aiKey}
               onChange={(e) => {
                 onChange({ aiKey: e.target.value });
                 setTest({ state: "idle" });
               }}
             />
-            <p className="text-xs text-muted-foreground">{t("aiKeyHint")}</p>
+            <p className="text-xs text-muted-foreground">
+              {activeRoom ? t("aiShareKeyHint") : t("aiKeyHint")}
+            </p>
           </div>
           <details className="rounded-xl border bg-card p-2" open={settings.aiModel ? true : undefined}>
             <summary className="cursor-pointer text-sm font-medium">{t("aiAdvanced")}</summary>
