@@ -12,12 +12,13 @@ import {
   pullRoomState,
   pushBudgets,
   pushExpenses,
+  pushRoomGeminiKey,
   SyncError,
   testSupabaseConnection,
 } from "../src/lib/supabase-sync.ts";
 
 type StoredExpense = { room_code: string; id: string; data: unknown };
-type StoredRoom = { room_code: string; budgets: unknown };
+type StoredRoom = { room_code: string; budgets?: unknown; gemini_key?: string };
 
 const dbExpenses = new Map<string, StoredExpense>();
 const dbRooms = new Map<string, StoredRoom>();
@@ -72,9 +73,20 @@ const fakeSupabase = createServer((req, res) => {
         const incoming = JSON.parse(body) as StoredRoom[];
         for (const r of incoming) {
           if (r.room_code !== roomHeader) return res.writeHead(403).end('{"message":"RLS violation"}');
-          dbRooms.set(r.room_code, r);
+          const prev = dbRooms.get(r.room_code) || { room_code: r.room_code };
+          dbRooms.set(r.room_code, { ...prev, ...r });
         }
         return res.writeHead(201).end();
+      }
+      if (req.method === "PATCH") {
+        const patch = JSON.parse(body) as Partial<StoredRoom>;
+        const existing = dbRooms.get(roomHeader);
+        if (!existing || (roomQuery && existing.room_code !== roomQuery)) {
+          return res.writeHead(200, { "content-type": "application/json" }).end("[]");
+        }
+        const updated = { ...existing, ...patch };
+        dbRooms.set(roomHeader, updated);
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([updated]));
       }
     }
 
@@ -130,17 +142,20 @@ test("push, pull, room isolation, and delete work end-to-end", async () => {
     },
   ]);
   await pushBudgets(roomA, { konbini: 5000 });
+  await pushRoomGeminiKey(roomA, "AIza-shared-room-key");
 
-  // Room B should NOT see Room A's data
+  // Room B should NOT see Room A's data OR Room A's Gemini key!
   const stateB = await pullRoomState(roomB);
   assert.equal(stateB.expenses.length, 0);
   assert.deepEqual(stateB.budgets, {});
+  assert.equal(stateB.geminiKey, "");
 
-  // Room A sees both expense and budget
+  // Room A sees expense, budget, AND the shared Gemini key (preserving budgets after key patch!)
   const stateA = await pullRoomState(roomA);
   assert.equal(stateA.expenses.length, 1);
   assert.equal(stateA.expenses[0].merchant, "Lawson");
   assert.equal(stateA.budgets.konbini, 5000);
+  assert.equal(stateA.geminiKey, "AIza-shared-room-key");
 
   // Deleting removes it from Room A
   await deleteRemoteExpense(roomA, "e1");
