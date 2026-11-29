@@ -33,6 +33,10 @@ export class SyncError extends Error {
   }
 }
 
+export const DEFAULT_SUPABASE_URL = "https://iljobabngjteyqxwmely.supabase.co";
+export const DEFAULT_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlsam9iYWJuZ2p0ZXlxeHdtZWx5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU5NTU0MzksImV4cCI6MjExMTUzMTQzOX0.lIinW44q4lSGNGaHkraEcr7XCl1bCmwQ9_SeBoqTdI4";
+
 export const SUPABASE_SETUP_SQL = `-- Chạy đoạn SQL này 1 lần duy nhất trong Supabase → SQL Editor → New query → Run:
 
 create table if not exists public.shared_expenses (
@@ -48,6 +52,9 @@ create table if not exists public.shared_rooms (
   budgets jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
 );
+
+grant select, insert, update, delete on public.shared_expenses to anon;
+grant select, insert, update, delete on public.shared_rooms to anon;
 
 alter table public.shared_expenses enable row level security;
 alter table public.shared_rooms enable row level security;
@@ -77,11 +84,12 @@ exception when duplicate_object then null;
 end $$;`;
 
 export function normalizeSyncConfig(cfg: Partial<SyncConfig> | null | undefined): SyncConfig | null {
-  const url = (cfg?.url ?? "").trim().replace(/\/+$/, "");
-  const anonKey = (cfg?.anonKey ?? "").trim();
   const room = (cfg?.room ?? "").trim();
-  if (!url || !anonKey || !room) return null;
-  const fullUrl = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+  if (!room) return null;
+  const rawUrl = (cfg?.url ?? "").trim().replace(/\/+$/, "") || DEFAULT_SUPABASE_URL;
+  const anonKey = (cfg?.anonKey ?? "").trim() || DEFAULT_SUPABASE_ANON_KEY;
+  if (!rawUrl || !anonKey) return null;
+  const fullUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
   return { url: fullUrl, anonKey, room };
 }
 
@@ -97,22 +105,41 @@ export function generateRoomCode(): string {
   return `ctg-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 
-/** Builds a shareable URL containing the Supabase connection + room code in the URL `#sync=...` hash (never sent to hosting servers). */
+/** Builds a clean shareable URL: `#room=<code>` when using the built-in cloud, or `#sync=<base64>` when using a custom Supabase server. */
 export function buildShareLink(cfg: SyncConfig, pageHref?: string): string {
   const base = (pageHref ?? (typeof location !== "undefined" ? location.href : "")).split("#")[0];
+  const isDefaultServer =
+    cfg.url.replace(/\/+$/, "") === DEFAULT_SUPABASE_URL && cfg.anonKey === DEFAULT_SUPABASE_ANON_KEY;
+  if (isDefaultServer) {
+    return `${base}#room=${encodeURIComponent(cfg.room)}`;
+  }
   const payload = JSON.stringify({ u: cfg.url, k: cfg.anonKey, r: cfg.room });
   const encoded = btoa(encodeURIComponent(payload));
   return `${base}#sync=${encoded}`;
 }
 
-/** Parses `#sync=...` from a location hash if present. */
-export function parseShareHash(hash: string): SyncConfig | null {
+/** Parses `#room=<code>` or `#sync=...` from a location hash if present. */
+export function parseShareHash(hash: string): { cfg: SyncConfig; customServer: boolean } | null {
+  const roomMatch = /(?:^#|&)room=([^&]+)/.exec(hash || "");
+  if (roomMatch) {
+    try {
+      const room = decodeURIComponent(roomMatch[1]).trim();
+      const cfg = normalizeSyncConfig({ room });
+      return cfg ? { cfg, customServer: false } : null;
+    } catch {
+      return null;
+    }
+  }
   const m = /(?:^#|&)sync=([^&]+)/.exec(hash || "");
   if (!m) return null;
   try {
     const json = decodeURIComponent(atob(m[1]));
     const p = JSON.parse(json) as { u?: string; k?: string; r?: string };
-    return normalizeSyncConfig({ url: p.u, anonKey: p.k, room: p.r });
+    const cfg = normalizeSyncConfig({ url: p.u, anonKey: p.k, room: p.r });
+    if (!cfg) return null;
+    const isDefaultServer =
+      cfg.url.replace(/\/+$/, "") === DEFAULT_SUPABASE_URL && cfg.anonKey === DEFAULT_SUPABASE_ANON_KEY;
+    return { cfg, customServer: !isDefaultServer };
   } catch {
     return null;
   }
