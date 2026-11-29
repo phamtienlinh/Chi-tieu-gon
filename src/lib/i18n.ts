@@ -3,7 +3,18 @@
 export type Lang = "vi" | "ja" | "en";
 export type OcrLang = "auto" | "jpn" | "vie" | "eng";
 export type Currency = "JPY" | "VND" | "USD";
-export type Settings = { lang: Lang; ocrLang: OcrLang; currency: Currency; aiOn: boolean; aiKey: string; aiModel: string };
+export type Settings = {
+  lang: Lang;
+  ocrLang: OcrLang;
+  currency: Currency;
+  aiOn: boolean;
+  aiKey: string;
+  aiModel: string;
+  syncOn: boolean;
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  roomCode: string;
+};
 
 const vi = {
   skip: "Bỏ qua tới nội dung",
@@ -163,6 +174,46 @@ const vi = {
   importConfirmTitle: "Khôi phục dữ liệu từ tệp?",
   importConfirmDesc: "Thao tác này sẽ gộp/cập nhật {n} khoản chi từ tệp sao lưu vào danh sách hiện tại.",
   importConfirmAction: "Khôi phục",
+  syncSection: "Phòng chi tiêu chung (Supabase)",
+  syncHint: "Đồng bộ thời gian thực với bạn bè/gia đình. Ai thêm, sửa hoặc xoá khoản chi thì máy mọi người cập nhật ngay.",
+  syncOn: "Bật phòng chung",
+  syncOnSub: "Đồng bộ thời gian thực",
+  syncOff: "Chỉ lưu trên máy",
+  syncOffSub: "Dùng cá nhân",
+  syncUrl: "Supabase Project URL",
+  syncUrlPh: "https://xxxx.supabase.co",
+  syncAnonKey: "Supabase Publishable / Anon Key",
+  syncAnonKeyPh: "Dán anon public key (eyJ… hoặc sb_publishable_…)",
+  syncRoom: "Mã phòng bí mật",
+  syncRoomPh: "Ví dụ: nha-minh-2026",
+  syncRoomHint: "Đặt mã khó đoán. Chỉ ai biết đúng mã này (hoặc mở Link mời bên dưới) mới xem và ghi được phòng của bạn.",
+  syncRandomRoom: "Tạo mã ngẫu nhiên",
+  syncSqlTitle: "Hướng dẫn tạo bảng trên Supabase (làm 1 lần — 1 phút)",
+  syncSqlStep1: "1. Đăng nhập supabase.com → New project (chọn gói Free $0).",
+  syncSqlStep2: "2. Vào SQL Editor → New query → bấm nút Sao chép SQL bên dưới, dán vào rồi bấm Run.",
+  syncSqlStep3: "3. Vào Project Settings → Data API & API Keys → chép Project URL và anon/publishable key dán vào 2 ô trên.",
+  syncCopySql: "Sao chép lệnh SQL tạo bảng",
+  syncSqlCopied: "Đã sao chép lệnh SQL!",
+  syncTestBtn: "Kiểm tra & Đồng bộ ngay",
+  syncTesting: "Đang kết nối…",
+  syncTestOk: "Đã kết nối phòng “{r}” thành công!",
+  syncTestFail: "Chưa kết nối được: {r}.",
+  syncShareBtn: "Sao chép Link mời bạn bè vào phòng",
+  syncShareCopied: "Đã sao chép Link mời! Gửi link này cho bạn bè là họ vào thẳng phòng chung.",
+  syncPushLocalBtn: "Đẩy {n} khoản có sẵn trên máy lên phòng",
+  syncPushedOk: "Đã đẩy {n} khoản chi lên phòng chung!",
+  syncJoinedToast: "Đã tham gia phòng chi tiêu chung “{r}”!",
+  syncJoinConfirmTitle: "Tham gia phòng chi tiêu chung?",
+  syncJoinConfirmDesc: "Bạn được mời vào phòng “{r}”. Bấm Tham gia để xem và ghi chi tiêu chung theo thời gian thực.",
+  syncJoinAction: "Tham gia ngay",
+  syncBadgeLive: "Phòng: {r}",
+  syncBadgeSyncing: "Đang đồng bộ…",
+  syncBadgeErr: "Lỗi đồng bộ phòng",
+  "syncErr_incomplete": "vui lòng điền đủ URL, Anon Key và Mã phòng",
+  "syncErr_network": "không kết nối được tới Supabase, hãy kiểm tra URL hoặc mạng",
+  "syncErr_bad-auth": "Anon Key không đúng hoặc bị từ chối quyền",
+  "syncErr_no-schema": "chưa tạo bảng trên Supabase — hãy mở mục Hướng dẫn bên trên, chép SQL và bấm Run trong SQL Editor",
+  "syncErr_failed": "Supabase trả về lỗi kết nối",
 };
 export type TKey = keyof typeof vi;
 
@@ -324,6 +375,46 @@ const ja: Record<TKey, string> = {
   importConfirmTitle: "ファイルからデータを復元しますか？",
   importConfirmDesc: "バックアップ内の {n} 件の支出を現在のリストに統合・更新します。",
   importConfirmAction: "復元する",
+  syncSection: "共有ルーム（Supabase同期）",
+  syncHint: "家族や友人とリアルタイム同期。誰かが追加・編集・削除すると全員の画面にすぐ反映されます。",
+  syncOn: "共有オン",
+  syncOnSub: "リアルタイム同期",
+  syncOff: "この端末のみ",
+  syncOffSub: "個人用",
+  syncUrl: "Supabase Project URL",
+  syncUrlPh: "https://xxxx.supabase.co",
+  syncAnonKey: "Supabase Publishable / Anon Key",
+  syncAnonKeyPh: "anon public keyを貼り付け",
+  syncRoom: "秘密のルームコード",
+  syncRoomPh: "例：share-house-2026",
+  syncRoomHint: "推測されにくい合言葉を設定してください。このコードまたは招待リンクを持つ人だけが読み書きできます。",
+  syncRandomRoom: "ランダム生成",
+  syncSqlTitle: "Supabase初期設定（初回のみ・約1分）",
+  syncSqlStep1: "1. supabase.com にログイン → New project（Free $0）。",
+  syncSqlStep2: "2. SQL Editor → New query を開き、下のSQLをコピー＆貼り付けて Run を押す。",
+  syncSqlStep3: "3. Project Settings → Data API / API Keys から URL と anon/publishable key を上の欄に貼り付け。",
+  syncCopySql: "テーブル作成SQLをコピー",
+  syncSqlCopied: "SQLをコピーしました！",
+  syncTestBtn: "接続テスト＆今すぐ同期",
+  syncTesting: "接続中…",
+  syncTestOk: "ルーム「{r}」に接続しました！",
+  syncTestFail: "接続できません：{r}。",
+  syncShareBtn: "友だち招待リンクをコピー",
+  syncShareCopied: "招待リンクをコピーしました！友だちに送るとすぐ共有ルームに入れます。",
+  syncPushLocalBtn: "端末内の {n} 件をルームへアップロード",
+  syncPushedOk: "{n} 件の支出を共有ルームにアップロードしました！",
+  syncJoinedToast: "共有ルーム「{r}」に参加しました！",
+  syncJoinConfirmTitle: "共有ルームに参加しますか？",
+  syncJoinConfirmDesc: "ルーム「{r}」への招待リンクを開きました。参加するとリアルタイムで支出を共有できます。",
+  syncJoinAction: "参加する",
+  syncBadgeLive: "共有: {r}",
+  syncBadgeSyncing: "同期中…",
+  syncBadgeErr: "同期エラー",
+  "syncErr_incomplete": "URL・Anon Key・ルームコードをすべて入力してください",
+  "syncErr_network": "Supabaseに接続できません（URLと通信を確認してください）",
+  "syncErr_bad-auth": "Anon Keyが正しくありません",
+  "syncErr_no-schema": "テーブルが未作成です。上の案内からSQLをコピーし、SQL EditorでRunしてください",
+  "syncErr_failed": "Supabaseエラーが発生しました",
 };
 
 const en: Record<TKey, string> = {
@@ -484,6 +575,46 @@ const en: Record<TKey, string> = {
   importConfirmTitle: "Restore data from file?",
   importConfirmDesc: "This will merge/update {n} expenses from the backup into your current list.",
   importConfirmAction: "Restore",
+  syncSection: "Shared Room (Supabase Sync)",
+  syncHint: "Real-time sync with friends or family. Whenever anyone adds, edits, or deletes an expense, everyone sees it instantly.",
+  syncOn: "Shared room on",
+  syncOnSub: "Real-time cloud sync",
+  syncOff: "This device only",
+  syncOffSub: "Personal use",
+  syncUrl: "Supabase Project URL",
+  syncUrlPh: "https://xxxx.supabase.co",
+  syncAnonKey: "Supabase Publishable / Anon Key",
+  syncAnonKeyPh: "Paste anon public key (eyJ… or sb_publishable_…)",
+  syncRoom: "Secret room code",
+  syncRoomPh: "e.g. our-trip-2026",
+  syncRoomHint: "Pick a hard-to-guess code. Only people with this code (or the invite link below) can view and edit this room.",
+  syncRandomRoom: "Generate code",
+  syncSqlTitle: "One-time Supabase setup (takes ~1 min)",
+  syncSqlStep1: "1. Sign in at supabase.com → New project (Free $0 plan).",
+  syncSqlStep2: "2. Open SQL Editor → New query → copy the SQL below, paste it, and click Run.",
+  syncSqlStep3: "3. Go to Project Settings → Data API & API Keys → copy Project URL and anon/publishable key into the fields above.",
+  syncCopySql: "Copy setup SQL",
+  syncSqlCopied: "Setup SQL copied!",
+  syncTestBtn: "Test & Sync now",
+  syncTesting: "Connecting…",
+  syncTestOk: "Connected to room “{r}”!",
+  syncTestFail: "Could not connect: {r}.",
+  syncShareBtn: "Copy invite link for friends",
+  syncShareCopied: "Invite link copied! Send it to friends so they join this room automatically.",
+  syncPushLocalBtn: "Upload {n} local expenses to room",
+  syncPushedOk: "Uploaded {n} expenses to the shared room!",
+  syncJoinedToast: "Joined shared room “{r}”!",
+  syncJoinConfirmTitle: "Join shared expense room?",
+  syncJoinConfirmDesc: "You opened an invite to room “{r}”. Join to view and record shared expenses in real time.",
+  syncJoinAction: "Join room",
+  syncBadgeLive: "Room: {r}",
+  syncBadgeSyncing: "Syncing…",
+  syncBadgeErr: "Sync error",
+  "syncErr_incomplete": "please enter Project URL, Anon Key, and Room code",
+  "syncErr_network": "can't reach Supabase — check the Project URL or internet",
+  "syncErr_bad-auth": "invalid Supabase Anon Key",
+  "syncErr_no-schema": "tables not created yet — open the setup guide above, copy the SQL, and click Run in Supabase SQL Editor",
+  "syncErr_failed": "Supabase returned an error",
 };
 
 const DICTS: Record<Lang, Record<TKey, string>> = { vi, ja, en };
@@ -505,7 +636,18 @@ export function t(key: TKey, vars?: Record<string, string | number>): string {
 /* ---------- Settings persistence ---------- */
 
 const SETTINGS_KEY = "chi-tieu-gon:settings";
-export const DEFAULT_SETTINGS: Settings = { lang: "vi", ocrLang: "auto", currency: "JPY", aiOn: true, aiKey: "", aiModel: "" };
+export const DEFAULT_SETTINGS: Settings = {
+  lang: "vi",
+  ocrLang: "auto",
+  currency: "JPY",
+  aiOn: true,
+  aiKey: "",
+  aiModel: "",
+  syncOn: false,
+  supabaseUrl: "",
+  supabaseAnonKey: "",
+  roomCode: "",
+};
 
 export function loadSettings(): Settings {
   try {
@@ -519,6 +661,10 @@ export function loadSettings(): Settings {
       aiOn: p.aiOn !== false,
       aiKey: typeof p.aiKey === "string" ? p.aiKey : "",
       aiModel: typeof p.aiModel === "string" ? p.aiModel : "",
+      syncOn: !!p.syncOn,
+      supabaseUrl: typeof p.supabaseUrl === "string" ? p.supabaseUrl : "",
+      supabaseAnonKey: typeof p.supabaseAnonKey === "string" ? p.supabaseAnonKey : "",
+      roomCode: typeof p.roomCode === "string" ? p.roomCode : "",
     };
   } catch {
     return DEFAULT_SETTINGS;
