@@ -50,8 +50,11 @@ create table if not exists public.shared_expenses (
 create table if not exists public.shared_rooms (
   room_code text primary key,
   budgets jsonb not null default '{}'::jsonb,
+  gemini_key text not null default '',
   updated_at timestamptz not null default now()
 );
+
+alter table public.shared_rooms add column if not exists gemini_key text not null default '';
 
 grant select, insert, update, delete on public.shared_expenses to anon;
 grant select, insert, update, delete on public.shared_rooms to anon;
@@ -188,15 +191,21 @@ export async function testSupabaseConnection(partial: Partial<SyncConfig>): Prom
   await restFetch(cfg, `/shared_expenses?room_code=eq.${roomParam}&select=id&limit=1`, { method: "GET" });
 }
 
-/** Pulls the complete state (all expenses + budgets) for this shared room. */
-export async function pullRoomState(cfg: SyncConfig): Promise<{ expenses: Expense[]; budgets: Budgets }> {
+/** Pulls the complete state (all expenses + budgets + room Gemini key if shared) for this shared room. */
+export async function pullRoomState(
+  cfg: SyncConfig,
+): Promise<{ expenses: Expense[]; budgets: Budgets; geminiKey: string }> {
   const roomParam = encodeURIComponent(cfg.room);
   const [expRes, roomRes] = await Promise.all([
     restFetch(cfg, `/shared_expenses?room_code=eq.${roomParam}&select=id,data`, { method: "GET" }),
-    restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}&select=budgets&limit=1`, { method: "GET" }),
+    restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}&select=*&limit=1`, { method: "GET" }),
   ]);
   const expRows = (await expRes.json()) as { id: string; data: unknown }[];
-  const roomRows = (await roomRes.json()) as { budgets?: unknown }[];
+  const roomRows = (await roomRes.json()) as { budgets?: unknown; gemini_key?: unknown }[];
+  const geminiKey =
+    Array.isArray(roomRows) && typeof roomRows[0]?.gemini_key === "string"
+      ? roomRows[0].gemini_key.trim()
+      : "";
 
   const rawPayload = JSON.stringify({
     version: 1,
@@ -206,7 +215,7 @@ export async function pullRoomState(cfg: SyncConfig): Promise<{ expenses: Expens
   const parsed = parseBackup(rawPayload);
   if (parsed) {
     parsed.expenses.sort((a, b) => b.date.localeCompare(a.date));
-    return parsed;
+    return { ...parsed, geminiKey };
   }
 
   // Fallback item-by-item normalization if one row was malformed
@@ -221,7 +230,7 @@ export async function pullRoomState(cfg: SyncConfig): Promise<{ expenses: Expens
   const budgetOnly = parseBackup(
     JSON.stringify({ version: 1, expenses: [], budgets: roomRows?.[0]?.budgets ?? {} }),
   );
-  return { expenses: validExpenses, budgets: budgetOnly?.budgets ?? {} };
+  return { expenses: validExpenses, budgets: budgetOnly?.budgets ?? {}, geminiKey };
 }
 
 /** Upserts one or more expenses into the shared room without touching other rows. */
@@ -252,14 +261,43 @@ export async function deleteRemoteExpense(cfg: SyncConfig, id: string): Promise<
   });
 }
 
-/** Upserts the shared room's monthly category budgets. */
+/** Upserts the shared room's monthly category budgets (preserving any existing gemini_key). */
 export async function pushBudgets(cfg: SyncConfig, budgets: Budgets): Promise<void> {
+  const roomParam = encodeURIComponent(cfg.room);
   const now = new Date().toISOString();
-  await restFetch(cfg, `/shared_rooms?on_conflict=room_code`, {
-    method: "POST",
-    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify([{ room_code: cfg.room, budgets, updated_at: now }]),
+  const patched = await restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ budgets, updated_at: now }),
   });
+  const rows = (await patched.json()) as unknown[];
+  if (!Array.isArray(rows) || rows.length === 0) {
+    await restFetch(cfg, `/shared_rooms?on_conflict=room_code`, {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify([{ room_code: cfg.room, budgets, updated_at: now }]),
+    });
+  }
+}
+
+/** Saves (or clears) the shared Gemini API key for everyone in this room (preserving budgets). */
+export async function pushRoomGeminiKey(cfg: SyncConfig, geminiKey: string): Promise<void> {
+  const roomParam = encodeURIComponent(cfg.room);
+  const now = new Date().toISOString();
+  const cleanKey = geminiKey.trim();
+  const patched = await restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ gemini_key: cleanKey, updated_at: now }),
+  });
+  const rows = (await patched.json()) as unknown[];
+  if (!Array.isArray(rows) || rows.length === 0) {
+    await restFetch(cfg, `/shared_rooms?on_conflict=room_code`, {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify([{ room_code: cfg.room, gemini_key: cleanKey, updated_at: now }]),
+    });
+  }
 }
 
 /**
