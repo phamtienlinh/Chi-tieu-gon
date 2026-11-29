@@ -4,7 +4,10 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import {
   buildShareLink,
+  DEFAULT_SUPABASE_ANON_KEY,
+  DEFAULT_SUPABASE_URL,
   deleteRemoteExpense,
+  normalizeSyncConfig,
   parseShareHash,
   pullRoomState,
   pushBudgets,
@@ -90,12 +93,22 @@ after(() => {
   fakeSupabase.close();
 });
 
-test("buildShareLink and parseShareHash round-trip cleanly", () => {
-  const cfg = { url: "https://abc.supabase.co", anonKey: "sb-anon-ok", room: "ctg-1234-5678" };
-  const link = buildShareLink(cfg, "https://phamtienlinh.github.io/Chi-tieu-gon/");
-  assert.ok(link.startsWith("https://phamtienlinh.github.io/Chi-tieu-gon/#sync="));
-  const parsed = parseShareHash(new URL(link).hash);
-  assert.deepEqual(parsed, cfg);
+test("buildShareLink uses short #room= for built-in cloud and #sync= for custom server", () => {
+  // Built-in cloud -> clean short #room= link!
+  const builtin = normalizeSyncConfig({ room: "ctg-gds7-vuvh" })!;
+  assert.equal(builtin.url, DEFAULT_SUPABASE_URL);
+  assert.equal(builtin.anonKey, DEFAULT_SUPABASE_ANON_KEY);
+  const shortLink = buildShareLink(builtin, "https://phamtienlinh.github.io/Chi-tieu-gon/");
+  assert.equal(shortLink, "https://phamtienlinh.github.io/Chi-tieu-gon/#room=ctg-gds7-vuvh");
+  const parsedShort = parseShareHash(new URL(shortLink).hash);
+  assert.deepEqual(parsedShort, { cfg: builtin, customServer: false });
+
+  // Custom server -> #sync= link!
+  const custom = { url: "https://abc.supabase.co", anonKey: "sb-anon-ok", room: "ctg-1234-5678" };
+  const customLink = buildShareLink(custom, "https://phamtienlinh.github.io/Chi-tieu-gon/");
+  assert.ok(customLink.startsWith("https://phamtienlinh.github.io/Chi-tieu-gon/#sync="));
+  const parsedCustom = parseShareHash(new URL(customLink).hash);
+  assert.deepEqual(parsedCustom, { cfg: custom, customServer: true });
 });
 
 test("push, pull, room isolation, and delete work end-to-end", async () => {
