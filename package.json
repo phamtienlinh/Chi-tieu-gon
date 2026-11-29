@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.app.json && vite build",
     "preview": "vite preview",
-    "test": "node --test test/receipt-ai.test.ts"
+    "test": "node --test test/receipt-ai.test.ts test/supabase-sync.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.2.8",
