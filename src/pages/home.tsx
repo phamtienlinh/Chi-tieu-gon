@@ -4,6 +4,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   Home,
@@ -12,12 +13,15 @@ import {
   PencilLine,
   Plus,
   Receipt,
+  RefreshCw,
+  Share2,
   Image as ImageIcon,
   Settings as SettingsIcon,
   Sparkles,
   Target,
   Trash2,
   Upload,
+  Users,
 } from "lucide-react";
 import { Bar, BarChart, Cell, Pie, PieChart, XAxis } from "recharts";
 import { toast } from "sonner";
@@ -33,6 +37,21 @@ import { CoinBuddy, ReceiptBuddy, Sparkle } from "@/components/mascots";
 import { CategoryBuddy, SaveCelebration } from "@/components/category-buddies";
 import { readReceipt, type OcrProgress } from "@/lib/receipt-ocr";
 import { AiError, checkGeminiKey, DEFAULT_GEMINI_MODELS, readReceiptAI } from "@/lib/receipt-ai";
+import {
+  buildShareLink,
+  deleteRemoteExpense,
+  generateRoomCode,
+  normalizeSyncConfig,
+  parseShareHash,
+  pullRoomState,
+  pushBudgets,
+  pushExpenses,
+  subscribeRoom,
+  SUPABASE_SETUP_SQL,
+  SyncError,
+  testSupabaseConnection,
+  type SyncConfig,
+} from "@/lib/supabase-sync";
 import type { ReceiptCurrency } from "@/lib/receipt-parse";
 import { getLang, LANG_NAMES, loadSettings, saveSettings, setLang, t, type Currency, type Lang, type OcrLang, type Settings, type TKey } from "@/lib/i18n";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -78,13 +97,14 @@ type SaveState = "ok" | "failed" | "unreadable";
 
 /* ======================= Data hook ======================= */
 
-function useExpenses() {
+function useExpenses(syncCfg: SyncConfig | null) {
   const initial = useMemo(() => loadData(), []);
   const [expenses, setExpenses] = useState<Expense[]>(initial.expenses);
   const [budgets, setBudgets] = useState<Budgets>(initial.budgets);
   const [state, setState] = useState<SaveState>(
     initial.ok ? "ok" : initial.reason === "unreadable" ? "unreadable" : "failed",
   );
+  const [syncStatus, setSyncStatus] = useState<"off" | "syncing" | "live" | "error">("off");
   const blocked = useRef(!initial.ok && initial.reason === "unreadable");
 
   useEffect(() => {
@@ -98,6 +118,31 @@ function useExpenses() {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
+
+  const refreshRemote = useCallback(async (cfg: SyncConfig) => {
+    setSyncStatus((s) => (s === "live" ? "live" : "syncing"));
+    try {
+      const remote = await pullRoomState(cfg);
+      setExpenses(remote.expenses);
+      setBudgets(remote.budgets);
+      if (!blocked.current) saveData(remote.expenses, remote.budgets);
+      setSyncStatus("live");
+    } catch {
+      setSyncStatus("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!syncCfg) {
+      setSyncStatus("off");
+      return;
+    }
+    void refreshRemote(syncCfg);
+    const unsub = subscribeRoom(syncCfg, () => {
+      void refreshRemote(syncCfg);
+    });
+    return unsub;
+  }, [syncCfg?.url, syncCfg?.anonKey, syncCfg?.room, refreshRemote]);
 
   const commit = useCallback(
     (fn: (e: Expense[], b: Budgets) => { expenses: Expense[]; budgets: Budgets }) => {
@@ -117,24 +162,68 @@ function useExpenses() {
     [expenses, budgets],
   );
 
-  return { expenses, budgets, state, commit };
+  return { expenses, budgets, state, syncStatus, refreshRemote, commit };
 }
 
 /* ======================= Page ======================= */
 
 export function HomePage() {
+  const confirm = useConfirm();
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   // Language and currency are read by formatters during render, so set them before children render.
   setLang(settings.lang);
   setCurrency(settings.currency);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const updateSettings = (patch: Partial<Settings>) =>
-    setSettings((s) => {
-      const next = { ...s, ...patch };
-      saveSettings(next);
-      return next;
-    });
-  const { expenses, budgets, state, commit } = useExpenses();
+  const updateSettings = useCallback(
+    (patch: Partial<Settings>) =>
+      setSettings((s) => {
+        const next = { ...s, ...patch };
+        saveSettings(next);
+        return next;
+      }),
+    [],
+  );
+
+  const activeSync = useMemo(
+    () =>
+      settings.syncOn
+        ? normalizeSyncConfig({
+            url: settings.supabaseUrl,
+            anonKey: settings.supabaseAnonKey,
+            room: settings.roomCode,
+          })
+        : null,
+    [settings.syncOn, settings.supabaseUrl, settings.supabaseAnonKey, settings.roomCode],
+  );
+
+  const { expenses, budgets, state, syncStatus, refreshRemote, commit } = useExpenses(activeSync);
+
+  // Detect `#sync=...` invite links so friends can join the shared room with 1 tap.
+  useEffect(() => {
+    const checkHash = async () => {
+      if (typeof location === "undefined" || !location.hash.includes("sync=")) return;
+      const invited = parseShareHash(location.hash);
+      history.replaceState(null, "", location.pathname + location.search);
+      if (!invited) return;
+      const ok = await confirm({
+        title: t("syncJoinConfirmTitle"),
+        description: t("syncJoinConfirmDesc", { r: invited.room }),
+        confirmLabel: t("syncJoinAction"),
+        cancelLabel: t("cancel"),
+      });
+      if (!ok) return;
+      updateSettings({
+        syncOn: true,
+        supabaseUrl: invited.url,
+        supabaseAnonKey: invited.anonKey,
+        roomCode: invited.room,
+      });
+      toast.success(t("syncJoinedToast", { r: invited.room }));
+    };
+    void checkHash();
+    window.addEventListener("hashchange", checkHash);
+    return () => window.removeEventListener("hashchange", checkHash);
+  }, [confirm, updateSettings]);
   const [tab, setTab] = useState<Tab>("home");
   const [month, setMonth] = useState(monthKey(todayISO()));
   const [editor, setEditor] = useState<{ mode: "scan" | "manual" | "edit"; expense?: Expense } | null>(null);
@@ -165,22 +254,39 @@ export function HomePage() {
       const exists = list.some((x) => x.id === e.id);
       return { expenses: exists ? list.map((x) => (x.id === e.id ? e : x)) : [e, ...list], budgets: b };
     });
+    if (activeSync) {
+      void pushExpenses(activeSync, [e]).catch(() => {
+        toast.error(t("syncBadgeErr"));
+      });
+    }
     if (ok) setCheer({ category: e.category, amount: e.amount, key: Date.now() });
     setEditor(null);
     setMonth(monthKey(e.date));
   };
   const remove = (id: string) => {
     const ok = commit((list, b) => ({ expenses: list.filter((x) => x.id !== id), budgets: b }));
+    if (activeSync) {
+      void deleteRemoteExpense(activeSync, id).catch(() => {
+        toast.error(t("syncBadgeErr"));
+      });
+    }
     if (ok) toast.success(t("deleted"));
     setEditor(null);
   };
   const setBudget = (id: CategoryId, v: number | null) => {
+    let nextBudgets: Budgets = {};
     commit((list, b) => {
       const nb = { ...b };
       if (v && v > 0) nb[id] = v;
       else delete nb[id];
+      nextBudgets = nb;
       return { expenses: list, budgets: nb };
     });
+    if (activeSync) {
+      void pushBudgets(activeSync, nextBudgets).catch(() => {
+        toast.error(t("syncBadgeErr"));
+      });
+    }
   };
 
   return (
@@ -215,6 +321,60 @@ export function HomePage() {
           {state === "unreadable"
             ? t("storeUnreadable")
             : t("storeFailed")}
+        </div>
+      )}
+
+      {activeSync && (
+        <div className="mx-4 mb-3 flex items-center justify-between gap-2 rounded-2xl border-2 border-lime-950 bg-emerald-100 px-3 py-2 text-xs font-semibold text-emerald-950 shadow-[2px_2px_0_0_rgb(26_46_5)]">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="flex min-w-0 items-center gap-1.5 text-left"
+          >
+            <span
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                syncStatus === "live"
+                  ? "bg-emerald-600"
+                  : syncStatus === "error"
+                    ? "bg-red-600"
+                    : "animate-pulse bg-amber-500",
+              )}
+              aria-hidden="true"
+            />
+            <Users className="size-3.5 shrink-0 text-emerald-800" aria-hidden="true" />
+            <span className="truncate">
+              {syncStatus === "syncing"
+                ? t("syncBadgeSyncing")
+                : syncStatus === "error"
+                  ? t("syncBadgeErr")
+                  : t("syncBadgeLive", { r: activeSync.room })}
+            </span>
+          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void refreshRemote(activeSync)}
+              aria-label="Refresh"
+              className="rounded-full p-1 hover:bg-emerald-200"
+            >
+              <RefreshCw className={cn("size-3.5", syncStatus === "syncing" && "animate-spin")} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const link = buildShareLink(activeSync);
+                void navigator.clipboard
+                  ?.writeText(link)
+                  .then(() => toast.success(t("syncShareCopied")))
+                  .catch(() => undefined);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-900 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-950 hover:bg-emerald-50"
+            >
+              <Share2 className="size-3" aria-hidden="true" />
+              Share
+            </button>
+          </div>
         </div>
       )}
 
@@ -295,15 +455,26 @@ export function HomePage() {
         onChange={updateSettings}
         expenses={expenses}
         budgets={budgets}
+        onSyncNow={async (cfg) => {
+          await refreshRemote(cfg);
+        }}
         onImport={(imp) => {
+          let mergedBudgets: Budgets = {};
           commit((curE, curB) => {
             const byId = new Map(curE.map((x) => [x.id, x]));
             for (const item of imp.expenses) byId.set(item.id, item);
+            mergedBudgets = { ...curB, ...imp.budgets };
             return {
               expenses: [...byId.values()].sort((a, b) => b.date.localeCompare(a.date)),
-              budgets: { ...curB, ...imp.budgets },
+              budgets: mergedBudgets,
             };
           });
+          if (activeSync) {
+            void Promise.all([
+              imp.expenses.length ? pushExpenses(activeSync, imp.expenses) : Promise.resolve(),
+              Object.keys(mergedBudgets).length ? pushBudgets(activeSync, mergedBudgets) : Promise.resolve(),
+            ]).catch(() => toast.error(t("syncBadgeErr")));
+          }
         }}
       />
     </div>
@@ -1222,6 +1393,7 @@ function SettingsSheet({
   onChange,
   expenses,
   budgets,
+  onSyncNow,
   onImport,
 }: {
   open: boolean;
@@ -1230,6 +1402,7 @@ function SettingsSheet({
   onChange: (patch: Partial<Settings>) => void;
   expenses: Expense[];
   budgets: Budgets;
+  onSyncNow: (cfg: SyncConfig) => Promise<void>;
   onImport: (data: { expenses: Expense[]; budgets: Budgets }) => void;
 }) {
   return (
@@ -1244,6 +1417,13 @@ function SettingsSheet({
         </SheetHeader>
         <div className="space-y-5 px-4 pb-6">
           <AiSettings settings={settings} onChange={onChange} />
+          <SyncSettings
+            settings={settings}
+            onChange={onChange}
+            expenses={expenses}
+            budgets={budgets}
+            onSyncNow={onSyncNow}
+          />
           <Choice<Lang>
             legend={t("language")}
             value={settings.lang}
@@ -1441,6 +1621,240 @@ function BackupSettings({
           <input type="file" accept="application/json,.json" className="sr-only" onChange={onPickBackup} />
         </label>
       </div>
+    </div>
+  );
+}
+
+function SyncSettings({
+  settings,
+  onChange,
+  expenses,
+  budgets,
+  onSyncNow,
+}: {
+  settings: Settings;
+  onChange: (patch: Partial<Settings>) => void;
+  expenses: Expense[];
+  budgets: Budgets;
+  onSyncNow: (cfg: SyncConfig) => Promise<void>;
+}) {
+  const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "fail"; reason?: string }>({ state: "idle" });
+  const [pushing, setPushing] = useState(false);
+
+  const validCfg = normalizeSyncConfig({
+    url: settings.supabaseUrl,
+    anonKey: settings.supabaseAnonKey,
+    room: settings.roomCode,
+  });
+
+  const runTest = async () => {
+    setTest({ state: "busy" });
+    try {
+      await testSupabaseConnection({
+        url: settings.supabaseUrl,
+        anonKey: settings.supabaseAnonKey,
+        room: settings.roomCode,
+      });
+      if (validCfg) await onSyncNow(validCfg);
+      setTest({ state: "ok" });
+    } catch (e) {
+      const code = e instanceof SyncError ? e.code : "failed";
+      setTest({ state: "fail", reason: t(`syncErr_${code}` as TKey) });
+    }
+  };
+
+  const uploadLocalToRoom = async () => {
+    if (!validCfg) return;
+    setPushing(true);
+    try {
+      await testSupabaseConnection(validCfg);
+      if (expenses.length) await pushExpenses(validCfg, expenses);
+      if (Object.keys(budgets).length) await pushBudgets(validCfg, budgets);
+      await onSyncNow(validCfg);
+      toast.success(t("syncPushedOk", { n: expenses.length }));
+    } catch (e) {
+      const code = e instanceof SyncError ? e.code : "failed";
+      toast.error(t("syncTestFail", { r: t(`syncErr_${code}` as TKey) }));
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 rounded-2xl border-2 border-lime-950 bg-emerald-50 p-3">
+      <Choice<"on" | "off">
+        legend={t("syncSection")}
+        hint={t("syncHint")}
+        value={settings.syncOn ? "on" : "off"}
+        options={[
+          { id: "on", label: t("syncOn"), sub: t("syncOnSub") },
+          { id: "off", label: t("syncOff"), sub: t("syncOffSub") },
+        ]}
+        onChange={(v) => {
+          const patch: Partial<Settings> = { syncOn: v === "on" };
+          if (v === "on" && !settings.roomCode.trim()) patch.roomCode = generateRoomCode();
+          onChange(patch);
+        }}
+      />
+      {settings.syncOn && (
+        <>
+          <details className="rounded-xl border bg-card p-2.5" open={!settings.supabaseUrl.trim() ? true : undefined}>
+            <summary className="cursor-pointer text-xs font-semibold text-emerald-900">
+              {t("syncSqlTitle")}
+            </summary>
+            <div className="mt-2 space-y-1.5 text-xs text-muted-foreground">
+              <p>
+                <a
+                  href="https://supabase.com/dashboard"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline underline-offset-2"
+                >
+                  {t("syncSqlStep1")}
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </a>
+              </p>
+              <p>{t("syncSqlStep2")}</p>
+              <p>{t("syncSqlStep3")}</p>
+              <pre className="max-h-32 overflow-auto rounded-lg border bg-muted/50 p-2 font-mono text-[10.5px] whitespace-pre">
+                {SUPABASE_SETUP_SQL}
+              </pre>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full gap-1.5"
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(SUPABASE_SETUP_SQL)
+                    .then(() => toast.success(t("syncSqlCopied")))
+                    .catch(() => undefined);
+                }}
+              >
+                <Copy className="size-3.5" aria-hidden="true" />
+                {t("syncCopySql")}
+              </Button>
+            </div>
+          </details>
+
+          <div className="space-y-2.5 rounded-xl border bg-card p-2.5">
+            <div className="space-y-1">
+              <Label htmlFor="sb-url">{t("syncUrl")}</Label>
+              <Input
+                id="sb-url"
+                inputMode="url"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder={t("syncUrlPh")}
+                value={settings.supabaseUrl}
+                onChange={(e) => {
+                  onChange({ supabaseUrl: e.target.value });
+                  setTest({ state: "idle" });
+                }}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="sb-key">{t("syncAnonKey")}</Label>
+              <Input
+                id="sb-key"
+                type="password"
+                autoCapitalize="off"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("syncAnonKeyPh")}
+                value={settings.supabaseAnonKey}
+                onChange={(e) => {
+                  onChange({ supabaseAnonKey: e.target.value });
+                  setTest({ state: "idle" });
+                }}
+              />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="sb-room">{t("syncRoom")}</Label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange({ roomCode: generateRoomCode() });
+                    setTest({ state: "idle" });
+                  }}
+                  className="text-xs font-semibold text-emerald-800 underline underline-offset-2 hover:text-emerald-950"
+                >
+                  {t("syncRandomRoom")}
+                </button>
+              </div>
+              <Input
+                id="sb-room"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder={t("syncRoomPh")}
+                value={settings.roomCode}
+                onChange={(e) => {
+                  onChange({ roomCode: e.target.value });
+                  setTest({ state: "idle" });
+                }}
+              />
+              <p className="text-xs text-muted-foreground">{t("syncRoomHint")}</p>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full bg-card"
+            disabled={test.state === "busy"}
+            onClick={() => void runTest()}
+          >
+            {test.state === "busy" ? t("syncTesting") : t("syncTestBtn")}
+          </Button>
+
+          {test.state !== "idle" && test.state !== "busy" && (
+            <p
+              role="status"
+              className={cn("text-xs font-medium", test.state === "ok" ? "text-emerald-800" : "text-amber-800")}
+            >
+              {test.state === "ok"
+                ? t("syncTestOk", { r: settings.roomCode.trim() })
+                : t("syncTestFail", { r: test.reason ?? "" })}
+            </p>
+          )}
+
+          {validCfg && (
+            <div className="space-y-2 pt-1">
+              <Button
+                type="button"
+                className="w-full gap-2 bg-emerald-800 text-white hover:bg-emerald-900"
+                onClick={() => {
+                  const link = buildShareLink(validCfg);
+                  void navigator.clipboard
+                    ?.writeText(link)
+                    .then(() => toast.success(t("syncShareCopied")))
+                    .catch(() => undefined);
+                }}
+              >
+                <Share2 className="size-4" aria-hidden="true" />
+                {t("syncShareBtn")}
+              </Button>
+              {expenses.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full gap-1.5 bg-card"
+                  disabled={pushing}
+                  onClick={() => void uploadLocalToRoom()}
+                >
+                  <Upload className="size-3.5" aria-hidden="true" />
+                  {t("syncPushLocalBtn", { n: expenses.length })}
+                </Button>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
