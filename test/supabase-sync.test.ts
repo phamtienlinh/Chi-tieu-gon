@@ -13,12 +13,13 @@ import {
   pushBudgets,
   pushExpenses,
   pushRoomGeminiKey,
+  registerRoomMember,
   SyncError,
   testSupabaseConnection,
 } from "../src/lib/supabase-sync.ts";
 
 type StoredExpense = { room_code: string; id: string; data: unknown };
-type StoredRoom = { room_code: string; budgets?: unknown; gemini_key?: string };
+type StoredRoom = { room_code: string; budgets?: unknown; gemini_key?: string; members?: string[] };
 
 const dbExpenses = new Map<string, StoredExpense>();
 const dbRooms = new Map<string, StoredRoom>();
@@ -139,23 +140,30 @@ test("push, pull, room isolation, and delete work end-to-end", async () => {
       payment: "ic",
       note: "Cơm nắm",
       source: "receipt",
+      userName: "Linh",
     },
   ]);
   await pushBudgets(roomA, { konbini: 5000 });
   await pushRoomGeminiKey(roomA, "AIza-shared-room-key");
+  await registerRoomMember(roomA, "Linh");
+  await registerRoomMember(roomA, "Nam");
+  await registerRoomMember(roomA, "linh"); // case-insensitive duplicate ignored
 
   // Room B should NOT see Room A's data OR Room A's Gemini key!
   const stateB = await pullRoomState(roomB);
   assert.equal(stateB.expenses.length, 0);
   assert.deepEqual(stateB.budgets, {});
   assert.equal(stateB.geminiKey, "");
+  assert.deepEqual(stateB.members, []);
 
-  // Room A sees expense, budget, AND the shared Gemini key (preserving budgets after key patch!)
+  // Room A sees expense (with userName), budget, shared Gemini key, AND members!
   const stateA = await pullRoomState(roomA);
   assert.equal(stateA.expenses.length, 1);
   assert.equal(stateA.expenses[0].merchant, "Lawson");
+  assert.equal(stateA.expenses[0].userName, "Linh");
   assert.equal(stateA.budgets.konbini, 5000);
   assert.equal(stateA.geminiKey, "AIza-shared-room-key");
+  assert.deepEqual(stateA.members, ["Linh", "Nam"]);
 
   // Deleting removes it from Room A
   await deleteRemoteExpense(roomA, "e1");
