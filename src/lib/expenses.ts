@@ -11,7 +11,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { getLang, type Currency, type Lang } from "./i18n";
+import { getLang, type Currency, type Lang } from "./i18n.ts";
 
 export type CategoryId =
   | "grocery"
