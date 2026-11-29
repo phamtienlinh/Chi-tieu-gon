@@ -79,6 +79,8 @@ export interface Expense {
   payment: Payment;
   note: string;
   source: "receipt" | "manual";
+  /** Display name of the person who uploaded/recorded this expense. */
+  userName?: string;
   /** Downscaled JPEG data URL of the receipt, when one was captured. */
   photo?: string;
 }
@@ -166,11 +168,13 @@ function isExpense(x: unknown): x is Expense {
 }
 
 function normalize(e: Expense): Expense {
+  const cleanUser = typeof e.userName === "string" ? e.userName.trim().slice(0, 40) : "";
   return {
     ...e,
     payment: PAYMENTS.some((p) => p.id === e.payment) ? e.payment : "cash",
     note: typeof e.note === "string" ? e.note : "",
     source: e.source === "receipt" ? "receipt" : "manual",
+    userName: cleanUser || undefined,
     photo: typeof e.photo === "string" && e.photo.startsWith("data:image/") ? e.photo : undefined,
   };
 }

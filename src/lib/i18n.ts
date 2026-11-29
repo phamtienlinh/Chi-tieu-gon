@@ -14,6 +14,7 @@ export type Settings = {
   supabaseUrl: string;
   supabaseAnonKey: string;
   roomCode: string;
+  userName: string;
 };
 
 const vi = {
@@ -219,6 +220,22 @@ const vi = {
   "syncErr_bad-auth": "Anon Key không đúng hoặc bị từ chối quyền",
   "syncErr_no-schema": "chưa tạo bảng trên Supabase — hãy mở mục Hướng dẫn bên trên, chép SQL và bấm Run trong SQL Editor",
   "syncErr_failed": "Supabase trả về lỗi kết nối",
+  userCommon: "Chung",
+  userUnassigned: "Chưa rõ tên",
+  userFilterLabel: "Xem chi tiêu theo thành viên",
+  myNameLabel: "Tên của bạn trong phòng",
+  myNamePh: "Ví dụ: Linh, Nam, Hương…",
+  myNameHint: "Gắn vào mỗi khoản chi bạn lưu để cả phòng biết ai đã tải lên.",
+  setMyNameBtn: "Đặt tên của bạn",
+  uploadedBy: "Người tải lên",
+  uploadedByPh: "Tên người chi / tải lên",
+  spentByIn: "{u} đã chi · {m}",
+  ofRoomTotal: "chiếm {p}% tổng chi chung ({t})",
+  userCompareTitle: "Tỷ trọng theo thành viên · {m}",
+  userVsCommonTitle: "{u} so với Chung · {m}",
+  userVsCommonDesc: "{u} đã chi {uAmt} / {total} tổng chung ({pct}%).",
+  othersLabel: "Các thành viên khác",
+  noMemberSpend: "Chưa có khoản chi nào trong tháng này để so sánh.",
 };
 export type TKey = keyof typeof vi;
 
@@ -425,6 +442,22 @@ const ja: Record<TKey, string> = {
   "syncErr_bad-auth": "Anon Keyが正しくありません",
   "syncErr_no-schema": "テーブルが未作成です。上の案内からSQLをコピーし、SQL EditorでRunしてください",
   "syncErr_failed": "Supabaseエラーが発生しました",
+  userCommon: "全体（共通）",
+  userUnassigned: "名前未設定",
+  userFilterLabel: "メンバー別の表示切り替え",
+  myNameLabel: "ルーム内のあなたの名前",
+  myNamePh: "例：リン、タロウ…",
+  myNameHint: "保存する支出に名前が付き、誰が登録したか分かるようになります。",
+  setMyNameBtn: "自分の名前を設定",
+  uploadedBy: "登録者",
+  uploadedByPh: "支払った人・登録者の名前",
+  spentByIn: "{u} の支出 · {m}",
+  ofRoomTotal: "ルーム全体の {p}%（計 {t}）",
+  userCompareTitle: "メンバー別の支出割合 · {m}",
+  userVsCommonTitle: "{u} と全体の比較 · {m}",
+  userVsCommonDesc: "{u} は全体 {total} のうち {uAmt}（{pct}%）を支出しています。",
+  othersLabel: "他のメンバー",
+  noMemberSpend: "今月は比較できる支出がまだありません。",
 };
 
 const en: Record<TKey, string> = {
@@ -630,6 +663,22 @@ const en: Record<TKey, string> = {
   "syncErr_bad-auth": "invalid Supabase Anon Key",
   "syncErr_no-schema": "tables not created yet — open the setup guide above, copy the SQL, and click Run in Supabase SQL Editor",
   "syncErr_failed": "Supabase returned an error",
+  userCommon: "All (Shared)",
+  userUnassigned: "Unassigned",
+  userFilterLabel: "Filter by room member",
+  myNameLabel: "Your name in the room",
+  myNamePh: "e.g. Linh, Alex…",
+  myNameHint: "Tagged on expenses you save so everyone knows who uploaded them.",
+  setMyNameBtn: "Set your name",
+  uploadedBy: "Uploaded by",
+  uploadedByPh: "Member name",
+  spentByIn: "{u} spent · {m}",
+  ofRoomTotal: "{p}% of room total ({t})",
+  userCompareTitle: "Share by member · {m}",
+  userVsCommonTitle: "{u} vs. Room Total · {m}",
+  userVsCommonDesc: "{u} spent {uAmt} out of {total} total ({pct}%).",
+  othersLabel: "Other members",
+  noMemberSpend: "No expenses in this month to compare yet.",
 };
 
 const DICTS: Record<Lang, Record<TKey, string>> = { vi, ja, en };
@@ -662,6 +711,7 @@ export const DEFAULT_SETTINGS: Settings = {
   supabaseUrl: "",
   supabaseAnonKey: "",
   roomCode: "",
+  userName: "",
 };
 
 export function loadSettings(): Settings {
@@ -680,6 +730,7 @@ export function loadSettings(): Settings {
       supabaseUrl: typeof p.supabaseUrl === "string" ? p.supabaseUrl : "",
       supabaseAnonKey: typeof p.supabaseAnonKey === "string" ? p.supabaseAnonKey : "",
       roomCode: typeof p.roomCode === "string" ? p.roomCode : "",
+      userName: typeof p.userName === "string" ? p.userName : "",
     };
   } catch {
     return DEFAULT_SETTINGS;
