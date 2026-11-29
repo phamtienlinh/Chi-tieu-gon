@@ -1,5 +1,5 @@
 // Offline-capable app shell cache for Chi Tiêu Gọn (never caches Gemini or Supabase API calls).
-const CACHE = "chi-tieu-gon-v2";
+const CACHE = "chi-tieu-gon-v3";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
