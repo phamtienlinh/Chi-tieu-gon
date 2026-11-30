@@ -314,10 +314,19 @@ export async function pushRoomGeminiKey(cfg: SyncConfig, geminiKey: string): Pro
   }
 }
 
-/** Registers a member display name into the shared room's member list (preserving budgets & gemini_key). */
-export async function registerRoomMember(cfg: SyncConfig, memberName: string): Promise<void> {
+/**
+ * Registers or renames a member display name in the shared room's member list.
+ * When `replaceOldName` is given (e.g. user changed their name from "Anh" to "Anh Bé"),
+ * the old name is replaced in-place so partial/previous names never linger!
+ */
+export async function registerRoomMember(
+  cfg: SyncConfig,
+  memberName: string,
+  replaceOldName?: string,
+): Promise<void> {
   const clean = memberName.trim().slice(0, 40);
-  if (!clean) return;
+  const oldClean = (replaceOldName ?? "").trim().slice(0, 40);
+  if (!clean && !oldClean) return;
   const roomParam = encodeURIComponent(cfg.room);
   const getRes = await restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}&select=*&limit=1`, {
     method: "GET",
@@ -325,6 +334,7 @@ export async function registerRoomMember(cfg: SyncConfig, memberName: string): P
   const rows = (await getRes.json()) as { members?: unknown }[];
   const now = new Date().toISOString();
   if (!Array.isArray(rows) || rows.length === 0) {
+    if (!clean) return;
     await restFetch(cfg, `/shared_rooms?on_conflict=room_code`, {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
@@ -335,13 +345,25 @@ export async function registerRoomMember(cfg: SyncConfig, memberName: string): P
   const existing = Array.isArray(rows[0]?.members)
     ? rows[0].members.filter((m): m is string => typeof m === "string" && m.trim().length > 0)
     : [];
-  if (existing.some((m) => m.toLowerCase() === clean.toLowerCase())) return;
-  const nextMembers = [...existing, clean];
+  const withoutOld = oldClean
+    ? existing.filter((m) => m.toLowerCase() !== oldClean.toLowerCase())
+    : existing;
+  const nextMembers = clean
+    ? withoutOld.some((m) => m.toLowerCase() === clean.toLowerCase())
+      ? withoutOld.map((m) => (m.toLowerCase() === clean.toLowerCase() ? clean : m))
+      : [...withoutOld, clean]
+    : withoutOld;
+  if (JSON.stringify(existing) === JSON.stringify(nextMembers)) return;
   await restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ members: nextMembers, updated_at: now }),
   });
+}
+
+/** Removes a member name from the shared room's member list. */
+export async function removeRoomMember(cfg: SyncConfig, memberName: string): Promise<void> {
+  await registerRoomMember(cfg, "", memberName);
 }
 
 /**
