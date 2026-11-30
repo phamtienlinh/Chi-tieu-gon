@@ -14,6 +14,7 @@ import {
   pushExpenses,
   pushRoomGeminiKey,
   registerRoomMember,
+  removeRoomMember,
   SyncError,
   testSupabaseConnection,
 } from "../src/lib/supabase-sync.ts";
@@ -148,6 +149,9 @@ test("push, pull, room isolation, and delete work end-to-end", async () => {
   await registerRoomMember(roomA, "Linh");
   await registerRoomMember(roomA, "Nam");
   await registerRoomMember(roomA, "linh"); // case-insensitive duplicate ignored
+  await registerRoomMember(roomA, "Anh");
+  await registerRoomMember(roomA, "Anh Bé", "Anh"); // rename replaces old partial name!
+  await removeRoomMember(roomA, "Nam"); // explicit removal works!
 
   // Room B should NOT see Room A's data OR Room A's Gemini key!
   const stateB = await pullRoomState(roomB);
@@ -156,14 +160,14 @@ test("push, pull, room isolation, and delete work end-to-end", async () => {
   assert.equal(stateB.geminiKey, "");
   assert.deepEqual(stateB.members, []);
 
-  // Room A sees expense (with userName), budget, shared Gemini key, AND members!
+  // Room A sees expense (with userName), budget, shared Gemini key, AND clean members!
   const stateA = await pullRoomState(roomA);
   assert.equal(stateA.expenses.length, 1);
   assert.equal(stateA.expenses[0].merchant, "Lawson");
   assert.equal(stateA.expenses[0].userName, "Linh");
   assert.equal(stateA.budgets.konbini, 5000);
   assert.equal(stateA.geminiKey, "AIza-shared-room-key");
-  assert.deepEqual(stateA.members, ["Linh", "Nam"]);
+  assert.deepEqual(stateA.members, ["linh", "Anh Bé"]);
 
   // Deleting removes it from Room A
   await deleteRemoteExpense(roomA, "e1");
