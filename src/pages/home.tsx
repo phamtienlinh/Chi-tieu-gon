@@ -23,6 +23,7 @@ import {
   Upload,
   User as UserIcon,
   Users,
+  X,
 } from "lucide-react";
 import { Bar, BarChart, Cell, Pie, PieChart, XAxis } from "recharts";
 import { toast } from "sonner";
@@ -49,6 +50,7 @@ import {
   pushExpenses,
   pushRoomGeminiKey,
   registerRoomMember,
+  removeRoomMember,
   subscribeRoom,
   SUPABASE_SETUP_SQL,
   SyncError,
@@ -221,18 +223,36 @@ export function HomePage() {
   const effectiveAiKey = settings.aiKey.trim() || roomGeminiKey.trim();
   const [selectedUser, setSelectedUser] = useState<string>("all");
 
-  // Register this device's display name into the shared room's member list so everyone sees each member pill.
+  // Save/rename this device's display name explicitly (never mid-keystroke!)
+  const commitMyName = useCallback(
+    async (newNameRaw: string) => {
+      const prevName = settings.userName.trim();
+      const clean = newNameRaw.trim().slice(0, 40);
+      if (clean === prevName) return;
+      updateSettings({ userName: clean });
+      if (activeSync) {
+        try {
+          await registerRoomMember(activeSync, clean, prevName || undefined);
+          await refreshRemote(activeSync);
+        } catch {
+          /* ignore offline; next save will sync */
+        }
+      }
+    },
+    [settings.userName, updateSettings, activeSync, refreshRemote],
+  );
+
+  // Sync an already-committed local userName once when joining a room if it isn't in roomMembers yet
+  // (only while Settings is closed so partial typing inside Settings is NEVER registered).
   useEffect(() => {
+    if (settingsOpen) return;
     const myName = settings.userName.trim();
     if (!activeSync || syncStatus !== "live" || !myName) return;
     if (roomMembers.some((m) => m.toLowerCase() === myName.toLowerCase())) return;
-    const timer = setTimeout(() => {
-      void registerRoomMember(activeSync, myName)
-        .then(() => refreshRemote(activeSync))
-        .catch(() => undefined);
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [activeSync, syncStatus, settings.userName, roomMembers, refreshRemote]);
+    void registerRoomMember(activeSync, myName)
+      .then(() => refreshRemote(activeSync))
+      .catch(() => undefined);
+  }, [settingsOpen, activeSync, syncStatus, settings.userName, roomMembers, refreshRemote]);
 
   // Whenever the room owner has a local Gemini API key and the room doesn't have it yet (or it changed),
   // automatically sync that key to the shared room so invited friends can scan receipts immediately!
@@ -607,6 +627,39 @@ export function HomePage() {
         onOpenChange={setSettingsOpen}
         settings={settings}
         onChange={updateSettings}
+        onCommitMyName={commitMyName}
+        roomMembers={roomMembers}
+        onRemoveRoomMember={async (member) => {
+          if (!activeSync) return;
+          if (settings.userName.trim().toLowerCase() === member.toLowerCase()) {
+            updateSettings({ userName: "" });
+          }
+          await removeRoomMember(activeSync, member);
+          await refreshRemote(activeSync);
+          toast.success(t("removedMemberToast", { u: member }));
+        }}
+        onAssignUnassigned={async (targetUser) => {
+          const clean = targetUser.trim();
+          if (!clean) return;
+          let updatedItems: Expense[] = [];
+          commit((curE, curB) => {
+            const nextE = curE.map((e) => {
+              if (!(e.userName ?? "").trim()) {
+                const up = { ...e, userName: clean };
+                updatedItems.push(up);
+                return up;
+              }
+              return e;
+            });
+            return { expenses: nextE, budgets: curB };
+          });
+          if (activeSync && updatedItems.length > 0) {
+            await pushExpenses(activeSync, updatedItems);
+            await registerRoomMember(activeSync, clean);
+            await refreshRemote(activeSync);
+          }
+          toast.success(t("assignedUnassignedToast", { n: updatedItems.length, u: clean }));
+        }}
         roomGeminiKey={roomGeminiKey}
         activeRoom={activeSync?.room}
         expenses={expenses}
@@ -1842,6 +1895,10 @@ function SettingsSheet({
   onOpenChange,
   settings,
   onChange,
+  onCommitMyName,
+  roomMembers,
+  onRemoveRoomMember,
+  onAssignUnassigned,
   roomGeminiKey,
   activeRoom,
   expenses,
@@ -1853,6 +1910,10 @@ function SettingsSheet({
   onOpenChange: (o: boolean) => void;
   settings: Settings;
   onChange: (patch: Partial<Settings>) => void;
+  onCommitMyName: (name: string) => Promise<void>;
+  roomMembers: string[];
+  onRemoveRoomMember: (member: string) => Promise<void>;
+  onAssignUnassigned: (targetUser: string) => Promise<void>;
   roomGeminiKey: string;
   activeRoom?: string;
   expenses: Expense[];
@@ -1880,6 +1941,10 @@ function SettingsSheet({
           <SyncSettings
             settings={settings}
             onChange={onChange}
+            onCommitMyName={onCommitMyName}
+            roomMembers={roomMembers}
+            onRemoveRoomMember={onRemoveRoomMember}
+            onAssignUnassigned={onAssignUnassigned}
             expenses={expenses}
             budgets={budgets}
             onSyncNow={onSyncNow}
@@ -2108,18 +2173,42 @@ function BackupSettings({
 function SyncSettings({
   settings,
   onChange,
+  onCommitMyName,
+  roomMembers,
+  onRemoveRoomMember,
+  onAssignUnassigned,
   expenses,
   budgets,
   onSyncNow,
 }: {
   settings: Settings;
   onChange: (patch: Partial<Settings>) => void;
+  onCommitMyName: (name: string) => Promise<void>;
+  roomMembers: string[];
+  onRemoveRoomMember: (member: string) => Promise<void>;
+  onAssignUnassigned: (targetUser: string) => Promise<void>;
   expenses: Expense[];
   budgets: Budgets;
   onSyncNow: (cfg: SyncConfig) => Promise<void>;
 }) {
   const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "fail"; reason?: string }>({ state: "idle" });
   const [pushing, setPushing] = useState(false);
+  const [nameDraft, setNameDraft] = useState(settings.userName);
+
+  useEffect(() => {
+    setNameDraft(settings.userName);
+  }, [settings.userName]);
+
+  const unassignedCount = useMemo(
+    () => expenses.filter((e) => !(e.userName ?? "").trim()).length,
+    [expenses],
+  );
+
+  const saveDraftName = async () => {
+    const clean = nameDraft.trim();
+    await onCommitMyName(clean);
+    if (clean) toast.success(t("savedMyNameToast", { u: clean }));
+  };
 
   const validCfg = normalizeSyncConfig({
     url: settings.supabaseUrl,
@@ -2180,13 +2269,77 @@ function SyncSettings({
         <>
           <div className="space-y-1.5 rounded-xl border bg-card p-2.5">
             <Label htmlFor="sb-username">{t("myNameLabel")}</Label>
-            <Input
-              id="sb-username"
-              value={settings.userName}
-              onChange={(e) => onChange({ userName: e.target.value })}
-              placeholder={t("myNamePh")}
-            />
+            <div className="flex gap-1.5">
+              <Input
+                id="sb-username"
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onBlur={() => {
+                  if (nameDraft.trim() !== settings.userName.trim()) {
+                    void onCommitMyName(nameDraft);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void saveDraftName();
+                  }
+                }}
+                placeholder={t("myNamePh")}
+              />
+              {nameDraft.trim() !== settings.userName.trim() && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-9 shrink-0 bg-emerald-800 text-white hover:bg-emerald-900"
+                  onClick={() => void saveDraftName()}
+                >
+                  {t("saveMyNameBtn")}
+                </Button>
+              )}
+            </div>
             <p className="text-xs text-muted-foreground">{t("myNameHint")}</p>
+
+            {roomMembers.length > 0 && (
+              <div className="pt-1.5">
+                <p className="mb-1 text-[11px] font-semibold text-muted-foreground">
+                  {t("roomMembersLabel")}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {roomMembers.map((m) => (
+                    <span
+                      key={m}
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-800/40 bg-emerald-100/70 py-0.5 pr-1 pl-2.5 text-xs font-semibold text-emerald-950"
+                    >
+                      <span>{m}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${m}`}
+                        onClick={() => void onRemoveRoomMember(m)}
+                        className="grid size-4 place-items-center rounded-full hover:bg-emerald-200"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {unassignedCount > 0 && (nameDraft.trim() || settings.userName.trim()) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-1.5 w-full text-xs"
+                onClick={() => void onAssignUnassigned(nameDraft.trim() || settings.userName.trim())}
+              >
+                {t("assignUnassignedBtn", {
+                  n: unassignedCount,
+                  u: nameDraft.trim() || settings.userName.trim(),
+                })}
+              </Button>
+            )}
           </div>
 
           <div className="space-y-1.5 rounded-xl border bg-card p-2.5">
