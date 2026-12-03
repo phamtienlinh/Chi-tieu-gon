@@ -276,6 +276,12 @@ const vi = {
   trendSelfSub: "Tổng thực chi của {u} (Chung + Riêng)",
   emptyPersonalMonth: "Chưa có khoản chi riêng nào của {u}",
   emptyPersonalSub: "Khi thêm khoản chi ngoài quỹ chung, chọn “Chi riêng” để lưu vào mục này.",
+  allMembersRollupTitle: "Tổng thực chi từng người (Gộp Chung + Riêng)",
+  allMembersRollupSub: "Tổng tiền mỗi người đã bỏ ra trong {m} và cả {y}",
+  rollupSplitLine: "Chung {s} · Riêng {p}",
+  catModeCombined: "Gộp Chung + Riêng",
+  catModePersonalOnly: "Chỉ Chi riêng",
+  alsoPeriodTotal: "Tổng {p} (Chung + Riêng)",
 };
 export type TKey = keyof typeof vi;
 
@@ -538,6 +544,12 @@ const ja: Record<TKey, string> = {
   trendSelfSub: "{u} の支出合計推移（共通＋個人）",
   emptyPersonalMonth: "{u} の個人支出はまだありません",
   emptyPersonalSub: "共通費以外の個人用支出は「個人の支出」を選んで保存してください。",
+  allMembersRollupTitle: "メンバー別の総支出（共通＋個人）",
+  allMembersRollupSub: "{m} と {y} の各メンバー支出合計",
+  rollupSplitLine: "共通 {s} · 個人 {p}",
+  catModeCombined: "共通＋個人 合計",
+  catModePersonalOnly: "個人支出のみ",
+  alsoPeriodTotal: "{p} 合計（共通＋個人）",
 };
 
 const en: Record<TKey, string> = {
@@ -799,6 +811,12 @@ const en: Record<TKey, string> = {
   trendSelfSub: "{u}'s total spend (Shared + Personal)",
   emptyPersonalMonth: "No personal expenses for {u} yet",
   emptyPersonalSub: "Choose “Personal” when adding an expense outside the shared pool.",
+  allMembersRollupTitle: "Total spent per member (Shared + Personal)",
+  allMembersRollupSub: "Each person's combined spend in {m} and {y}",
+  rollupSplitLine: "Shared {s} · Personal {p}",
+  catModeCombined: "Shared + Personal",
+  catModePersonalOnly: "Personal only",
+  alsoPeriodTotal: "{p} total (Shared + Personal)",
 };
 
 const DICTS: Record<Lang, Record<TKey, string>> = { vi, ja, en };
