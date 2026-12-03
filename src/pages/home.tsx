@@ -69,6 +69,7 @@ import {
   loadData,
   matchesPeriod,
   monthKey,
+  monthLabel,
   monthShort,
   parseAmountInput,
   periodLabel,
@@ -328,6 +329,19 @@ export function HomePage() {
     return [...byLower.values()];
   }, [settings.userName, roomMembers, expenses]);
 
+  // Personal tabs & per-person rollups exclude a literal "Chung" label unless someone explicitly saved a personal expense under "Chung".
+  const personalUsers = useMemo(
+    () =>
+      knownUsers.filter(
+        (u) =>
+          u.toLowerCase() !== "chung" ||
+          expenses.some(
+            (e) => e.scope === "personal" && (e.userName ?? "").trim().toLowerCase() === "chung",
+          ),
+      ),
+    [knownUsers, expenses],
+  );
+
   const hasUnassignedPersonal = useMemo(
     () => expenses.some((e) => e.scope === "personal" && !(e.userName ?? "").trim()),
     [expenses],
@@ -340,10 +354,10 @@ export function HomePage() {
       if (!hasUnassignedPersonal) setSelectedUser("all");
       return;
     }
-    if (!knownUsers.some((u) => u.toLowerCase() === selectedUser.toLowerCase())) {
+    if (!personalUsers.some((u) => u.toLowerCase() === selectedUser.toLowerCase())) {
       setSelectedUser("all");
     }
-  }, [selectedUser, knownUsers, hasUnassignedPersonal]);
+  }, [selectedUser, personalUsers, hasUnassignedPersonal]);
 
   // Reset sub-filter inside "Chung" whenever switching top-level tabs or if that member was removed.
   useEffect(() => {
@@ -428,6 +442,61 @@ export function HomePage() {
     periodExpenses.forEach((e) => m.set(e.category, (m.get(e.category) ?? 0) + e.amount));
     return [...m.entries()].map(([id, amount]) => ({ id, amount })).sort((a, b) => b.amount - a.amount);
   }, [periodExpenses]);
+  // Combined (Shared + Personal) Month & Year rollups for every member (ANH BÉ, EM BÉ, ...)
+  const memberRollups = useMemo(
+    () =>
+      personalUsers.map((u, idx) => {
+        let monthShared = 0;
+        let monthPersonal = 0;
+        let yearShared = 0;
+        let yearPersonal = 0;
+        const yPrefix = month.slice(0, 4);
+        for (const e of expenses) {
+          if (!matchesUserName(e, u)) continue;
+          const isPers = e.scope === "personal";
+          if (e.date.slice(0, 4) === yPrefix) {
+            if (isPers) yearPersonal += e.amount;
+            else yearShared += e.amount;
+          }
+          if (e.date.slice(0, 7) === month) {
+            if (isPers) monthPersonal += e.amount;
+            else monthShared += e.amount;
+          }
+        }
+        return {
+          label: u,
+          color: MEMBER_COLORS[idx % MEMBER_COLORS.length],
+          monthShared,
+          monthPersonal,
+          monthTotal: monthShared + monthPersonal,
+          yearShared,
+          yearPersonal,
+          yearTotal: yearShared + yearPersonal,
+        };
+      }),
+    [personalUsers, expenses, month, matchesUserName],
+  );
+
+  const selectedMemberRollup = useMemo(
+    () =>
+      selectedUser === "all"
+        ? null
+        : memberRollups.find((r) => r.label.toLowerCase() === selectedUser.toLowerCase()) ?? null,
+    [selectedUser, memberRollups],
+  );
+
+  const userCombinedByCat = useMemo(() => {
+    if (selectedUser === "all") return [];
+    const m = new Map<CategoryId, number>();
+    for (const e of periodExpenses) m.set(e.category, (m.get(e.category) ?? 0) + e.amount);
+    for (const e of userSharedAllExpenses) {
+      if (matchesPeriod(e.date, month, periodMode)) {
+        m.set(e.category, (m.get(e.category) ?? 0) + e.amount);
+      }
+    }
+    return [...m.entries()].map(([id, amount]) => ({ id, amount })).sort((a, b) => b.amount - a.amount);
+  }, [selectedUser, periodExpenses, userSharedAllExpenses, month, periodMode]);
+
   const monthlyBudgetTotal = Object.values(budgets).reduce((s, v) => s + (v ?? 0), 0);
   const effectiveBudgetTotal = periodMode === "year" ? monthlyBudgetTotal * 12 : monthlyBudgetTotal;
   const selectedUserLabel =
@@ -635,10 +704,10 @@ export function HomePage() {
         </button>
       )}
 
-      {(activeSync || knownUsers.length > 0) && (
+      {(activeSync || personalUsers.length > 0) && (
         <UserFilterBar
-          users={knownUsers}
-          hasUnassigned={hasUnassignedPersonal && knownUsers.length > 0}
+          users={personalUsers}
+          hasUnassigned={hasUnassignedPersonal && personalUsers.length > 0}
           selected={selectedUser}
           myName={settings.userName.trim()}
           onSelect={setSelectedUser}
@@ -654,6 +723,16 @@ export function HomePage() {
             total={total}
             sharedTotal={sharedPeriodTotal}
             userSharedAmount={userSharedPeriodAmount}
+            companionSelfTotal={
+              selectedMemberRollup
+                ? periodMode === "month"
+                  ? selectedMemberRollup.yearTotal
+                  : selectedMemberRollup.monthTotal
+                : null
+            }
+            companionPeriodLabel={
+              periodMode === "month" ? yearLabel(month) : monthLabel(month)
+            }
             sharedMemberShares={sharedMemberShares}
             sharedPayerFilter={sharedPayerFilter}
             onToggleSharedPayer={setSharedPayerFilter}
@@ -681,11 +760,14 @@ export function HomePage() {
             month={month}
             periodMode={periodMode}
             expenses={filteredExpenses}
+            memberRollups={memberRollups}
+            onSelectUser={setSelectedUser}
             sharedMemberShares={sharedMemberShares}
             sharedPeriodTotal={sharedPeriodTotal}
             userSharedPeriodAmount={userSharedPeriodAmount}
             userSharedAllExpenses={userSharedAllExpenses}
-            knownUsers={knownUsers}
+            userCombinedByCat={userCombinedByCat}
+            knownUsers={personalUsers}
             selectedUser={selectedUser}
             selectedUserLabel={selectedUserLabel}
             byCat={byCat}
@@ -731,8 +813,8 @@ export function HomePage() {
         history={expenses}
         defaultScope={editorDefaultScope}
         defaultUserName={editorDefaultUser}
-        knownUsers={knownUsers}
-        showUserField={!!activeSync || knownUsers.length > 0}
+        knownUsers={personalUsers}
+        showUserField={!!activeSync || personalUsers.length > 0}
         ocrLang={settings.ocrLang}
         ai={settings.aiOn ? { apiKey: effectiveAiKey, model: settings.aiModel } : null}
         onClose={() => setEditor(null)}
@@ -971,12 +1053,25 @@ function UserFilterBar({
 
 /* ======================= Overview ======================= */
 
+type MemberRollup = {
+  label: string;
+  color: string;
+  monthShared: number;
+  monthPersonal: number;
+  monthTotal: number;
+  yearShared: number;
+  yearPersonal: number;
+  yearTotal: number;
+};
+
 function Overview({
   month,
   periodMode,
   total,
   sharedTotal,
   userSharedAmount,
+  companionSelfTotal,
+  companionPeriodLabel,
   sharedMemberShares,
   sharedPayerFilter,
   onToggleSharedPayer,
@@ -993,6 +1088,8 @@ function Overview({
   total: number;
   sharedTotal: number;
   userSharedAmount: number;
+  companionSelfTotal: number | null;
+  companionPeriodLabel: string;
   sharedMemberShares: MemberShare[];
   sharedPayerFilter: string;
   onToggleSharedPayer: (payer: string) => void;
@@ -1045,7 +1142,7 @@ function Overview({
           <CoinBuddy mood={pct !== null && pct > 100 ? "worried" : "happy"} className="-mr-1 size-24 shrink-0" />
         </div>
 
-        {/* Personal tab summary: Chi riêng + Đã chi trong Chung = Tổng bản thân đã chi */}
+        {/* Personal tab summary: Chi riêng + Đã chi trong Chung = Tổng bản thân đã chi (kèm dòng Tháng / Năm còn lại) */}
         {selectedUserLabel && (
           <div className="mt-3 space-y-1.5 rounded-2xl border-2 border-lime-950 bg-lime-50/90 p-3 text-xs text-lime-950">
             <div className="flex items-center justify-between">
@@ -1057,9 +1154,15 @@ function Overview({
               <span className="font-semibold tabular-nums">{yen(userSharedAmount)}</span>
             </div>
             <div className="flex items-center justify-between border-t border-lime-950/20 pt-1.5 text-sm font-extrabold">
-              <span>{t("grandTotalSelfLabel", { u: selectedUserLabel })}</span>
+              <span>{t("grandTotalSelfLabel", { u: selectedUserLabel })} ({pLabel})</span>
               <span className="tabular-nums">{yen(selfGrandTotal)}</span>
             </div>
+            {companionSelfTotal !== null && (
+              <div className="flex items-center justify-between border-t border-dashed border-lime-950/20 pt-1.5 text-xs font-bold text-lime-900">
+                <span>{t("alsoPeriodTotal", { p: companionPeriodLabel })}</span>
+                <span className="tabular-nums">{yen(companionSelfTotal)}</span>
+              </div>
+            )}
           </div>
         )}
 
@@ -1366,10 +1469,13 @@ function Stats({
   month,
   periodMode,
   expenses,
+  memberRollups,
+  onSelectUser,
   sharedMemberShares,
   sharedPeriodTotal,
   userSharedPeriodAmount,
   userSharedAllExpenses,
+  userCombinedByCat,
   knownUsers,
   selectedUser,
   selectedUserLabel,
@@ -1379,18 +1485,24 @@ function Stats({
   month: string;
   periodMode: PeriodMode;
   expenses: Expense[];
+  memberRollups: MemberRollup[];
+  onSelectUser: (u: string) => void;
   sharedMemberShares: MemberShare[];
   sharedPeriodTotal: number;
   userSharedPeriodAmount: number;
   userSharedAllExpenses: Expense[];
+  userCombinedByCat: { id: CategoryId; amount: number }[];
   knownUsers: string[];
   selectedUser: string;
   selectedUserLabel: string | null;
   byCat: { id: CategoryId; amount: number }[];
   total: number;
 }) {
+  const [userCatMode, setUserCatMode] = useState<"combined" | "personal">("combined");
   const pLabel = periodLabel(month, periodMode);
   const yearStr = month.slice(0, 4);
+  const mLabel = monthLabel(month);
+  const yLabel = yearLabel(yearStr);
 
   const monthKeysForTrend = useMemo(() => {
     if (periodMode === "year") {
@@ -1424,8 +1536,10 @@ function Stats({
     personal: { label: t("personalOnlyLabel"), color: "#0284c7" },
   };
 
-  const showMemberChart = knownUsers.length > 0 || selectedUser !== "all";
+  const showMemberChart = knownUsers.length > 0 || selectedUser !== "all" || sharedMemberShares.length > 0;
   const selfGrandTotal = total + userSharedPeriodAmount;
+  const activeByCat = selectedUserLabel && userCatMode === "combined" ? userCombinedByCat : byCat;
+  const activeCatTotal = selectedUserLabel && userCatMode === "combined" ? selfGrandTotal : total;
   const personalPctOfSelf = selfGrandTotal > 0 ? Math.round((total / selfGrandTotal) * 1000) / 10 : 0;
   const sharedPctOfSelf = selfGrandTotal > 0 ? Math.round((userSharedPeriodAmount / selfGrandTotal) * 1000) / 10 : 0;
   const userPctOfSharedPool =
@@ -1450,43 +1564,168 @@ function Stats({
   return (
     <div className="space-y-6">
       <h1 className="text-lg font-semibold">{t("tabStats")}</h1>
+
+      {/* Combined Month & Year Rollup for every member (ANH BÉ, EM BÉ, ...) */}
+      {memberRollups.length > 0 && (
+        <section aria-labelledby="all-members-rollup" className="brutal rounded-3xl bg-lime-100/90 p-4 text-lime-950">
+          <h2 id="all-members-rollup" className="text-sm font-extrabold">
+            {t("allMembersRollupTitle")}
+          </h2>
+          <p className="mt-0.5 text-xs text-lime-900/80">
+            {t("allMembersRollupSub", { m: mLabel, y: yLabel })}
+          </p>
+          <div className="mt-3 space-y-2.5">
+            {memberRollups.map((r) => {
+              const isSelected = selectedUser.toLowerCase() === r.label.toLowerCase();
+              const mSharedPct = r.monthTotal > 0 ? (r.monthShared / r.monthTotal) * 100 : 0;
+              const ySharedPct = r.yearTotal > 0 ? (r.yearShared / r.yearTotal) * 100 : 0;
+              return (
+                <div
+                  key={r.label}
+                  className={cn(
+                    "rounded-2xl border-2 bg-card p-3 transition-colors",
+                    isSelected ? "border-lime-950 shadow-[2px_2px_0_0_rgb(26_46_5)]" : "border-lime-950/30",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectUser(isSelected ? "all" : r.label)}
+                    className="mb-2 flex w-full items-center justify-between text-left"
+                  >
+                    <span className="flex items-center gap-2 text-sm font-extrabold">
+                      <span
+                        className="size-3 shrink-0 rounded-full"
+                        style={{ backgroundColor: r.color }}
+                        aria-hidden="true"
+                      />
+                      <span>{r.label}</span>
+                    </span>
+                    <span className="rounded-full bg-lime-200/80 px-2 py-0.5 text-[10px] font-bold text-lime-950">
+                      {isSelected ? t("userCommon") : `${r.label} →`}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {/* Month combined box */}
+                    <div
+                      className={cn(
+                        "rounded-xl border p-2",
+                        periodMode === "month" ? "border-lime-800 bg-lime-50/80" : "border-border bg-muted/30",
+                      )}
+                    >
+                      <div className="text-[11px] font-bold text-muted-foreground">{mLabel}</div>
+                      <div className="mt-0.5 text-base font-extrabold tabular-nums">{yen(r.monthTotal)}</div>
+                      <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                        {r.monthTotal > 0 && (
+                          <>
+                            <div className="h-full bg-[#4d7c0f]" style={{ width: `${mSharedPct}%` }} />
+                            <div className="h-full bg-[#0284c7]" style={{ width: `${100 - mSharedPct}%` }} />
+                          </>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[10.5px] leading-tight text-muted-foreground tabular-nums">
+                        {t("rollupSplitLine", { s: yen(r.monthShared), p: yen(r.monthPersonal) })}
+                      </div>
+                    </div>
+
+                    {/* Year combined box */}
+                    <div
+                      className={cn(
+                        "rounded-xl border p-2",
+                        periodMode === "year" ? "border-lime-800 bg-lime-50/80" : "border-border bg-muted/30",
+                      )}
+                    >
+                      <div className="text-[11px] font-bold text-muted-foreground">{yLabel}</div>
+                      <div className="mt-0.5 text-base font-extrabold tabular-nums">{yen(r.yearTotal)}</div>
+                      <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                        {r.yearTotal > 0 && (
+                          <>
+                            <div className="h-full bg-[#4d7c0f]" style={{ width: `${ySharedPct}%` }} />
+                            <div className="h-full bg-[#0284c7]" style={{ width: `${100 - ySharedPct}%` }} />
+                          </>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[10.5px] leading-tight text-muted-foreground tabular-nums">
+                        {t("rollupSplitLine", { s: yen(r.yearShared), p: yen(r.yearPersonal) })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <figure aria-labelledby="pie-title">
-        <h2 id="pie-title" className="text-sm font-semibold">
-          {selectedUserLabel
-            ? `${t("personalOnlyLabel")} · ${pLabel}`
-            : t("byCatMonth", { m: pLabel })}
-        </h2>
-        <p className="text-xs text-muted-foreground">
-          {byCat.length > 0
-            ? t("statsSummary", { t: yen(total), c: CATEGORY_BY_ID[byCat[0].id].label, p: Math.round((byCat[0].amount / total) * 100) })
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="pie-title" className="text-sm font-semibold">
+            {selectedUserLabel
+              ? `${selectedUserLabel} · ${pLabel}`
+              : t("byCatMonth", { m: pLabel })}
+          </h2>
+          {selectedUserLabel && (
+            <div className="inline-flex rounded-full border border-lime-950/30 bg-card p-0.5 text-[11px] font-bold" role="group">
+              <button
+                type="button"
+                aria-pressed={userCatMode === "combined"}
+                onClick={() => setUserCatMode("combined")}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 transition-colors",
+                  userCatMode === "combined" ? "bg-lime-900 text-lime-50" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("catModeCombined")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={userCatMode === "personal"}
+                onClick={() => setUserCatMode("personal")}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 transition-colors",
+                  userCatMode === "personal" ? "bg-lime-900 text-lime-50" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("catModePersonalOnly")}
+              </button>
+            </div>
+          )}
+        </div>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {activeByCat.length > 0
+            ? t("statsSummary", {
+                t: yen(activeCatTotal),
+                c: CATEGORY_BY_ID[activeByCat[0].id].label,
+                p: Math.round((activeByCat[0].amount / activeCatTotal) * 100),
+              })
             : t(periodMode === "year" ? "noDataYear" : "noData")}
         </p>
-        {byCat.length > 0 && (
+        {activeByCat.length > 0 && (
           <div className="relative mx-auto mt-2 size-52" aria-hidden="true">
             <ChartContainer config={pieConfig} className="aspect-square size-52">
               <PieChart>
-                <Pie data={byCat} dataKey="amount" nameKey="id" innerRadius={62} outerRadius={96} strokeWidth={2} isAnimationActive={false}>
-                  {byCat.map((c) => <Cell key={c.id} fill={CATEGORY_BY_ID[c.id].color} />)}
+                <Pie data={activeByCat} dataKey="amount" nameKey="id" innerRadius={62} outerRadius={96} strokeWidth={2} isAnimationActive={false}>
+                  {activeByCat.map((c) => <Cell key={c.id} fill={CATEGORY_BY_ID[c.id].color} />)}
                 </Pie>
               </PieChart>
             </ChartContainer>
             <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">
               <div>
-                <div className="text-lg font-bold tabular-nums">{yen(total)}</div>
+                <div className="text-lg font-bold tabular-nums">{yen(activeCatTotal)}</div>
                 <div className="text-xs text-muted-foreground">{t("totalLower")}</div>
               </div>
             </div>
           </div>
         )}
       </figure>
-      {byCat.length > 0 && (
+      {activeByCat.length > 0 && (
         <table className="w-full text-sm">
           <caption className="sr-only">{t("byCategory")}</caption>
           <thead className="sr-only">
             <tr><th scope="col">{t("colCat")}</th><th scope="col">{t("colAmount")}</th><th scope="col">{t("colShare")}</th></tr>
           </thead>
           <tbody className="divide-y">
-            {byCat.map((c) => (
+            {activeByCat.map((c) => (
               <tr key={c.id}>
                 <th scope="row" className="py-2 text-left font-normal">
                   <span className="flex items-center gap-2">
@@ -1495,7 +1734,7 @@ function Stats({
                   </span>
                 </th>
                 <td className="py-2 text-right font-medium tabular-nums">{yen(c.amount)}</td>
-                <td className="w-12 py-2 text-right tabular-nums">{Math.round((c.amount / total) * 100)}%</td>
+                <td className="w-12 py-2 text-right tabular-nums">{Math.round((c.amount / activeCatTotal) * 100)}%</td>
               </tr>
             ))}
           </tbody>
