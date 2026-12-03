@@ -69,6 +69,9 @@ export const PAYMENTS: { id: Payment; label: string }[] = (["cash", "card", "ic"
   },
 }));
 
+export type ExpenseScope = "shared" | "personal";
+export type PeriodMode = "month" | "year";
+
 export interface Expense {
   id: string;
   /** yyyy-MM-dd */
@@ -79,7 +82,9 @@ export interface Expense {
   payment: Payment;
   note: string;
   source: "receipt" | "manual";
-  /** Display name of the person who uploaded/recorded this expense. */
+  /** Whether this expense is part of the shared pool ("shared" / Chung) or personal ("personal" / Riêng). */
+  scope?: ExpenseScope;
+  /** Display name of the person who paid/recorded this expense. */
   userName?: string;
   /** Downscaled JPEG data URL of the receipt, when one was captured. */
   photo?: string;
@@ -174,6 +179,7 @@ function normalize(e: Expense): Expense {
     payment: PAYMENTS.some((p) => p.id === e.payment) ? e.payment : "cash",
     note: typeof e.note === "string" ? e.note : "",
     source: e.source === "receipt" ? "receipt" : "manual",
+    scope: e.scope === "personal" ? "personal" : "shared",
     userName: cleanUser || undefined,
     photo: typeof e.photo === "string" && e.photo.startsWith("data:image/") ? e.photo : undefined,
   };
@@ -303,6 +309,7 @@ export function todayISO() {
 }
 
 export const monthKey = (iso: string) => iso.slice(0, 7);
+export const yearKey = (isoOrMonth: string) => isoOrMonth.slice(0, 4);
 
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export function monthLabel(key: string) {
@@ -311,6 +318,22 @@ export function monthLabel(key: string) {
   if (l === "ja") return `${y}年${Number(m)}月`;
   if (l === "en") return `${MON[Number(m) - 1]} ${y}`;
   return `Tháng ${Number(m)}/${y}`;
+}
+
+export function yearLabel(year: string) {
+  const y = year.slice(0, 4);
+  const l = getLang();
+  if (l === "ja") return `${y}年`;
+  if (l === "en") return `Year ${y}`;
+  return `Năm ${y}`;
+}
+
+export function periodLabel(month: string, mode: PeriodMode) {
+  return mode === "year" ? yearLabel(month) : monthLabel(month);
+}
+
+export function matchesPeriod(dateIso: string, month: string, mode: PeriodMode) {
+  return mode === "year" ? dateIso.slice(0, 4) === month.slice(0, 4) : dateIso.slice(0, 7) === month;
 }
 
 /** Short month name for chart axes. */
@@ -324,6 +347,11 @@ export function shiftMonth(key: string, delta: number) {
   const [y, m] = key.split("-").map(Number);
   const d = new Date(y, m - 1 + delta, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function shiftYear(key: string, deltaYears: number) {
+  const [y, m] = key.split("-").map(Number);
+  return `${y + deltaYears}-${String(m || 1).padStart(2, "0")}`;
 }
 
 export function dayLabel(iso: string) {
