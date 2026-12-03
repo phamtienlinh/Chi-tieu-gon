@@ -18,6 +18,7 @@ import {
   SyncError,
   testSupabaseConnection,
 } from "../src/lib/supabase-sync.ts";
+import { matchesPeriod, periodLabel, shiftYear } from "../src/lib/expenses.ts";
 
 type StoredExpense = { room_code: string; id: string; data: unknown };
 type StoredRoom = { room_code: string; budgets?: unknown; gemini_key?: string; members?: string[] };
@@ -143,6 +144,18 @@ test("push, pull, room isolation, and delete work end-to-end", async () => {
       source: "receipt",
       userName: "Linh",
     },
+    {
+      id: "e2",
+      date: "2026-11-30",
+      merchant: "Uniqlo",
+      amount: 2990,
+      category: "shopping",
+      payment: "card",
+      note: "Áo riêng",
+      source: "manual",
+      scope: "personal",
+      userName: "Anh Bé",
+    },
   ]);
   await pushBudgets(roomA, { konbini: 5000 });
   await pushRoomGeminiKey(roomA, "AIza-shared-room-key");
@@ -160,19 +173,35 @@ test("push, pull, room isolation, and delete work end-to-end", async () => {
   assert.equal(stateB.geminiKey, "");
   assert.deepEqual(stateB.members, []);
 
-  // Room A sees expense (with userName), budget, shared Gemini key, AND clean members!
+  // Room A sees expenses (with scope + userName), budget, shared Gemini key, AND clean members!
   const stateA = await pullRoomState(roomA);
-  assert.equal(stateA.expenses.length, 1);
-  assert.equal(stateA.expenses[0].merchant, "Lawson");
-  assert.equal(stateA.expenses[0].userName, "Linh");
+  assert.equal(stateA.expenses.length, 2);
+  const byId = new Map(stateA.expenses.map((x) => [x.id, x]));
+  assert.equal(byId.get("e1")?.merchant, "Lawson");
+  assert.equal(byId.get("e1")?.userName, "Linh");
+  assert.equal(byId.get("e1")?.scope, "shared");
+  assert.equal(byId.get("e2")?.scope, "personal");
+  assert.equal(byId.get("e2")?.userName, "Anh Bé");
   assert.equal(stateA.budgets.konbini, 5000);
   assert.equal(stateA.geminiKey, "AIza-shared-room-key");
   assert.deepEqual(stateA.members, ["linh", "Anh Bé"]);
 
-  // Deleting removes it from Room A
+  // Deleting removes them from Room A
   await deleteRemoteExpense(roomA, "e1");
+  await deleteRemoteExpense(roomA, "e2");
   const afterDel = await pullRoomState(roomA);
   assert.equal(afterDel.expenses.length, 0);
+});
+
+test("matchesPeriod, shiftYear, and periodLabel support both Month and Year views", () => {
+  assert.equal(matchesPeriod("2026-11-29", "2026-11", "month"), true);
+  assert.equal(matchesPeriod("2026-12-01", "2026-11", "month"), false);
+  assert.equal(matchesPeriod("2026-01-05", "2026-11", "year"), true);
+  assert.equal(matchesPeriod("2025-12-31", "2026-11", "year"), false);
+  assert.equal(shiftYear("2026-11", -1), "2025-11");
+  assert.equal(shiftYear("2026-11", 1), "2027-11");
+  assert.equal(periodLabel("2026-11", "month"), "Tháng 11/2026");
+  assert.equal(periodLabel("2026-11", "year"), "Năm 2026");
 });
 
 test("reports bad-auth and no-schema clearly", async () => {
