@@ -18,7 +18,16 @@ import {
   SyncError,
   testSupabaseConnection,
 } from "../src/lib/supabase-sync.ts";
-import { matchesPeriod, periodLabel, shiftYear } from "../src/lib/expenses.ts";
+import {
+  computeWalletSummaries,
+  exportTransactionsCsv,
+  generateDueRecurringExpenses,
+  getDefaultWallets,
+  matchesPeriod,
+  periodLabel,
+  shiftYear,
+  splitShare,
+} from "../src/lib/expenses.ts";
 
 type StoredExpense = { room_code: string; id: string; data: unknown };
 type StoredRoom = { room_code: string; budgets?: unknown; gemini_key?: string; members?: string[] };
@@ -202,6 +211,93 @@ test("matchesPeriod, shiftYear, and periodLabel support both Month and Year view
   assert.equal(shiftYear("2026-11", 1), "2027-11");
   assert.equal(periodLabel("2026-11", "month"), "Tháng 11/2026");
   assert.equal(periodLabel("2026-11", "year"), "Năm 2026");
+});
+
+test("splitShare splits shared expenses 50/50 (2500/2500 for 5000) without rounding drift", () => {
+  assert.equal(splitShare(5000, 0, 2), 2500);
+  assert.equal(splitShare(5000, 1, 2), 2500);
+  assert.equal(splitShare(5001, 0, 2) + splitShare(5001, 1, 2), 5001);
+});
+
+test("MISA wallets, transfers, recurring bills, CSV export, and cloud metadata sync work end-to-end", async () => {
+  const wallets = getDefaultWallets().map((w) => (w.id === "card" ? { ...w, initialBalance: 100000 } : w));
+  const rules = [
+    {
+      id: "rec_rent",
+      title: "Tiền nhà",
+      type: "expense" as const,
+      amount: 60000,
+      category: "household" as const,
+      walletId: "card",
+      scope: "shared" as const,
+      freq: "monthly" as const,
+      dayOfMonth: 5,
+      active: true,
+    },
+  ];
+
+  // Auto-generate recurring bill due on 2026-12-05
+  const generated = generateDueRecurringExpenses(rules, [], "2026-12-05");
+  assert.equal(generated.length, 1);
+  assert.equal(generated[0].amount, 60000);
+  assert.equal(generated[0].date, "2026-12-05");
+  // Calling again does not duplicate
+  assert.equal(generateDueRecurringExpenses(rules, generated, "2026-12-05").length, 0);
+
+  const txList = [
+    ...generated,
+    {
+      id: "inc1",
+      date: "2026-12-05",
+      merchant: "Lương tháng 12",
+      amount: 220000,
+      type: "income" as const,
+      category: "other" as const,
+      incomeCategory: "salary" as const,
+      payment: "card" as const,
+      walletId: "card",
+      note: "",
+      source: "manual" as const,
+      scope: "shared" as const,
+    },
+    {
+      id: "tr1",
+      date: "2026-12-05",
+      merchant: "Rút tiền mặt",
+      amount: 20000,
+      type: "transfer" as const,
+      category: "other" as const,
+      payment: "card" as const,
+      walletId: "card",
+      toWalletId: "cash",
+      note: "ATM",
+      source: "manual" as const,
+      scope: "shared" as const,
+    },
+  ];
+
+  const summaries = computeWalletSummaries(wallets, txList);
+  const byWallet = new Map(summaries.map((s) => [s.wallet.id, s]));
+  // card: 100000 + 220000 - 60000 - 20000 = 240000
+  assert.equal(byWallet.get("card")?.balance, 240000);
+  // cash: 0 + 20000 = 20000
+  assert.equal(byWallet.get("cash")?.balance, 20000);
+
+  const csv = exportTransactionsCsv(txList, wallets);
+  assert.ok(csv.startsWith("\uFEFFNgày,Loại giao dịch"));
+  assert.ok(csv.includes("Lương tháng 12"));
+  assert.ok(csv.includes("Rút tiền mặt"));
+
+  // Sync wallets + recurring via Supabase shared_rooms metadata
+  const roomMisa = { url, anonKey: "sb-anon-ok", room: "room-misa" };
+  await pushBudgets(roomMisa, { grocery: 30000 }, wallets, rules);
+  await pushExpenses(roomMisa, txList);
+  const pulled = await pullRoomState(roomMisa);
+  assert.equal(pulled.budgets.grocery, 30000);
+  assert.equal(pulled.wallets?.find((w) => w.id === "card")?.initialBalance, 100000);
+  assert.equal(pulled.recurring?.length, 1);
+  assert.equal(pulled.expenses.find((e) => e.id === "inc1")?.type, "income");
+  assert.equal(pulled.expenses.find((e) => e.id === "tr1")?.type, "transfer");
 });
 
 test("reports bad-auth and no-schema clearly", async () => {
