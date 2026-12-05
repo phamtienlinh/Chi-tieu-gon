@@ -10,7 +10,15 @@
  * - Live updates arrive via Supabase Realtime Phoenix WebSocket (`postgres_changes`), with a
  *   lightweight periodic refresh when the tab regains focus as a safety net.
  */
-import { parseBackup, serializeBackup, type Budgets, type Expense } from "./expenses.ts";
+import {
+  packBudgetsWithMeta,
+  parseBackup,
+  serializeBackup,
+  type Budgets,
+  type Expense,
+  type RecurringRule,
+  type Wallet,
+} from "./expenses.ts";
 
 export type SyncConfig = {
   url: string;
@@ -196,7 +204,14 @@ export async function testSupabaseConnection(partial: Partial<SyncConfig>): Prom
 /** Pulls the complete state (all expenses + budgets + room Gemini key + room members) for this shared room. */
 export async function pullRoomState(
   cfg: SyncConfig,
-): Promise<{ expenses: Expense[]; budgets: Budgets; geminiKey: string; members: string[] }> {
+): Promise<{
+  expenses: Expense[];
+  budgets: Budgets;
+  wallets?: Wallet[];
+  recurring?: RecurringRule[];
+  geminiKey: string;
+  members: string[];
+}> {
   const roomParam = encodeURIComponent(cfg.room);
   const [expRes, roomRes] = await Promise.all([
     restFetch(cfg, `/shared_expenses?room_code=eq.${roomParam}&select=id,data`, { method: "GET" }),
@@ -242,9 +257,16 @@ export async function pullRoomState(
   }
   validExpenses.sort((a, b) => b.date.localeCompare(a.date));
   const budgetOnly = parseBackup(
-    JSON.stringify({ version: 1, expenses: [], budgets: roomRows?.[0]?.budgets ?? {} }),
+    JSON.stringify({ version: 2, expenses: [], budgets: roomRows?.[0]?.budgets ?? {} }),
   );
-  return { expenses: validExpenses, budgets: budgetOnly?.budgets ?? {}, geminiKey, members };
+  return {
+    expenses: validExpenses,
+    budgets: budgetOnly?.budgets ?? {},
+    wallets: budgetOnly?.wallets,
+    recurring: budgetOnly?.recurring,
+    geminiKey,
+    members,
+  };
 }
 
 /** Upserts one or more expenses into the shared room without touching other rows. */
@@ -275,21 +297,27 @@ export async function deleteRemoteExpense(cfg: SyncConfig, id: string): Promise<
   });
 }
 
-/** Upserts the shared room's monthly category budgets (preserving any existing gemini_key). */
-export async function pushBudgets(cfg: SyncConfig, budgets: Budgets): Promise<void> {
+/** Upserts the shared room's monthly category budgets + optional wallets & recurring rules (preserving any existing gemini_key). */
+export async function pushBudgets(
+  cfg: SyncConfig,
+  budgets: Budgets,
+  wallets?: Wallet[],
+  recurring?: RecurringRule[],
+): Promise<void> {
   const roomParam = encodeURIComponent(cfg.room);
   const now = new Date().toISOString();
+  const packed = packBudgetsWithMeta(budgets, wallets, recurring);
   const patched = await restFetch(cfg, `/shared_rooms?room_code=eq.${roomParam}`, {
     method: "PATCH",
     headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ budgets, updated_at: now }),
+    body: JSON.stringify({ budgets: packed, updated_at: now }),
   });
   const rows = (await patched.json()) as unknown[];
   if (!Array.isArray(rows) || rows.length === 0) {
     await restFetch(cfg, `/shared_rooms?on_conflict=room_code`, {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify([{ room_code: cfg.room, budgets, updated_at: now }]),
+      body: JSON.stringify([{ room_code: cfg.room, budgets: packed, updated_at: now }]),
     });
   }
 }
