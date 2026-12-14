@@ -20,10 +20,12 @@ import {
 } from "../src/lib/supabase-sync.ts";
 import {
   computeWalletSummaries,
+  ensureOwnerWallets,
   exportTransactionsCsv,
   generateDueRecurringExpenses,
   getDefaultWallets,
   matchesPeriod,
+  memberBaseWalletId,
   periodLabel,
   shiftYear,
   splitShare,
@@ -298,6 +300,79 @@ test("MISA wallets, transfers, recurring bills, CSV export, and cloud metadata s
   assert.equal(pulled.recurring?.length, 1);
   assert.equal(pulled.expenses.find((e) => e.id === "inc1")?.type, "income");
   assert.equal(pulled.expenses.find((e) => e.id === "tr1")?.type, "transfer");
+});
+
+test("per-owner wallets isolate Chung, Anh bé, and Em bé balances and support cross-bucket transfers", () => {
+  const members = ["Anh bé", "Em bé"];
+  const allW = ensureOwnerWallets(undefined, members).map((w) => {
+    if (w.id === "cash") return { ...w, initialBalance: 50000 }; // Chung cash
+    if (w.id === memberBaseWalletId("Anh bé", "qr")) return { ...w, initialBalance: 20000 };
+    if (w.id === memberBaseWalletId("Em bé", "qr")) return { ...w, initialBalance: 10000 };
+    return w;
+  });
+
+  const txs = [
+    {
+      id: "sh1",
+      date: "2026-12-04",
+      merchant: "Siêu thị",
+      amount: 2715,
+      category: "grocery" as const,
+      payment: "cash" as const,
+      note: "",
+      source: "manual" as const,
+      scope: "shared" as const,
+    },
+    {
+      id: "pa1",
+      date: "2026-12-04",
+      merchant: "Sửa điện thoại",
+      amount: 7460,
+      category: "other" as const,
+      payment: "qr" as const,
+      note: "",
+      source: "manual" as const,
+      scope: "personal" as const,
+      userName: "Anh bé",
+    },
+    {
+      id: "pe1",
+      date: "2026-12-03",
+      merchant: "Uniqlo",
+      amount: 3270,
+      category: "shopping" as const,
+      payment: "qr" as const,
+      note: "",
+      source: "manual" as const,
+      scope: "personal" as const,
+      userName: "Em bé",
+    },
+    {
+      id: "tr_contrib",
+      date: "2026-12-05",
+      merchant: "Góp quỹ chung",
+      amount: 5000,
+      type: "transfer" as const,
+      category: "other" as const,
+      payment: "qr" as const,
+      walletId: memberBaseWalletId("Anh bé", "qr"),
+      toWalletId: "cash",
+      note: "",
+      source: "manual" as const,
+      scope: "shared" as const,
+    },
+  ];
+
+  const sums = computeWalletSummaries(allW, txs, members);
+  const byId = new Map(sums.map((s) => [s.wallet.id, s]));
+
+  // Chung cash: 50000 - 2715 + 5000 = 52285 (NOT touched by Anh bé or Em bé personal expenses!)
+  assert.equal(byId.get("cash")?.balance, 52285);
+  assert.equal(byId.get("qr")?.balance, 0);
+  // Anh bé QR: 20000 - 7460 - 5000 = 7540
+  assert.equal(byId.get(memberBaseWalletId("Anh bé", "qr"))?.balance, 7540);
+  // Em bé QR: 10000 - 3270 = 6730
+  assert.equal(byId.get(memberBaseWalletId("Em bé", "qr"))?.balance, 6730);
 });
 
 test("reports bad-auth and no-schema clearly", async () => {
