@@ -190,6 +190,7 @@ export const PAYMENTS: { id: Payment; label: string }[] = (["cash", "card", "ic"
 /* ---------- Wallets / Accounts (MISA Sổ Ví) ---------- */
 
 export type WalletKind = "cash" | "bank" | "ic" | "ewallet" | "shared";
+export const SHARED_WALLET_OWNER = "shared";
 
 export interface Wallet {
   id: string;
@@ -197,6 +198,10 @@ export interface Wallet {
   kind: WalletKind;
   initialBalance: number;
   color: string;
+  /** "shared" (default) for Chung's shared pool wallets, or member name (e.g. "Anh bé", "Em bé") for personal wallets. */
+  owner?: string;
+  /** Base payment slot ("cash" | "card" | "ic" | "qr") for the 4 standard wallets of each owner. */
+  paymentSlot?: Payment;
 }
 
 export const WALLET_KIND_ICON: Record<WalletKind, LucideIcon> = {
@@ -207,25 +212,129 @@ export const WALLET_KIND_ICON: Record<WalletKind, LucideIcon> = {
   shared: HomeIcon,
 };
 
-export function getDefaultWallets(): Wallet[] {
+export function walletOwnerKey(owner?: string): string {
+  const clean = (owner ?? "").trim().toLowerCase();
+  return !clean || clean === "shared" || clean === "chung" ? SHARED_WALLET_OWNER : clean;
+}
+
+export function memberBaseWalletId(member: string, slot: Payment): string {
+  return `u:${member.trim().toLowerCase()}:${slot}`;
+}
+
+export function getDefaultWalletsForOwner(owner: string = SHARED_WALLET_OWNER): Wallet[] {
   const l = getLang();
+  const isShared = walletOwnerKey(owner) === SHARED_WALLET_OWNER;
+  const ownerVal = isShared ? SHARED_WALLET_OWNER : owner.trim();
+  const idFor = (slot: Payment) => (isShared ? slot : memberBaseWalletId(ownerVal, slot));
   return [
-    { id: "cash", name: PAY_LABELS[l].cash, kind: "cash", initialBalance: 0, color: "#4d7c0f" },
-    { id: "card", name: PAY_LABELS[l].card, kind: "bank", initialBalance: 0, color: "#1d4ed8" },
-    { id: "ic", name: PAY_LABELS[l].ic, kind: "ic", initialBalance: 0, color: "#0e7490" },
-    { id: "qr", name: PAY_LABELS[l].qr, kind: "ewallet", initialBalance: 0, color: "#be185d" },
+    { id: idFor("cash"), name: PAY_LABELS[l].cash, kind: "cash", initialBalance: 0, color: "#4d7c0f", owner: ownerVal, paymentSlot: "cash" },
+    { id: idFor("card"), name: PAY_LABELS[l].card, kind: "bank", initialBalance: 0, color: "#1d4ed8", owner: ownerVal, paymentSlot: "card" },
+    { id: idFor("ic"), name: PAY_LABELS[l].ic, kind: "ic", initialBalance: 0, color: "#0e7490", owner: ownerVal, paymentSlot: "ic" },
+    { id: idFor("qr"), name: PAY_LABELS[l].qr, kind: "ewallet", initialBalance: 0, color: "#be185d", owner: ownerVal, paymentSlot: "qr" },
   ];
 }
 
+export function getDefaultWallets(): Wallet[] {
+  return getDefaultWalletsForOwner(SHARED_WALLET_OWNER);
+}
+
+const BASE_SLOTS: Payment[] = ["cash", "card", "ic", "qr"];
+
 export function ensureWallets(saved: Wallet[] | undefined): Wallet[] {
   if (!saved || saved.length === 0) return getDefaultWallets();
-  return saved.map((w) => ({
-    id: String(w.id).trim() || newId(),
-    name: String(w.name || "").trim() || "Ví",
-    kind: (["cash", "bank", "ic", "ewallet", "shared"] as WalletKind[]).includes(w.kind) ? w.kind : "cash",
-    initialBalance: Number.isFinite(w.initialBalance) ? w.initialBalance : 0,
-    color: typeof w.color === "string" && w.color ? w.color : "#4d7c0f",
-  }));
+  return saved.map((w) => {
+    const id = String(w.id).trim() || newId();
+    let owner = typeof w.owner === "string" && w.owner.trim() ? w.owner.trim() : SHARED_WALLET_OWNER;
+    let slot: Payment | undefined =
+      w.paymentSlot && BASE_SLOTS.includes(w.paymentSlot) ? w.paymentSlot : undefined;
+    if (!slot && BASE_SLOTS.includes(id as Payment)) {
+      slot = id as Payment;
+      owner = SHARED_WALLET_OWNER;
+    } else if (!slot && id.startsWith("u:")) {
+      const parts = id.split(":");
+      const maybeSlot = parts[parts.length - 1] as Payment;
+      if (BASE_SLOTS.includes(maybeSlot)) slot = maybeSlot;
+    }
+    return {
+      id,
+      name: String(w.name || "").trim() || "Ví",
+      kind: (["cash", "bank", "ic", "ewallet", "shared"] as WalletKind[]).includes(w.kind) ? w.kind : "cash",
+      initialBalance: Number.isFinite(w.initialBalance) ? w.initialBalance : 0,
+      color: typeof w.color === "string" && w.color ? w.color : "#4d7c0f",
+      owner: walletOwnerKey(owner) === SHARED_WALLET_OWNER ? SHARED_WALLET_OWNER : owner,
+      paymentSlot: slot,
+    };
+  });
+}
+
+/** Ensures `Chung` ("shared") AND every member in `members` has their 4 standard wallets + preserves all custom wallets. */
+export function ensureOwnerWallets(saved: Wallet[] | undefined, members: string[] = []): Wallet[] {
+  const base = ensureWallets(saved);
+  const byId = new Map<string, Wallet>(base.map((w) => [w.id, w]));
+
+  // Ensure 4 shared default wallets exist
+  for (const def of getDefaultWalletsForOwner(SHARED_WALLET_OWNER)) {
+    if (!byId.has(def.id)) byId.set(def.id, def);
+  }
+
+  // Ensure 4 personal default wallets exist for each member (e.g. "Anh bé", "Em bé")
+  for (const rawMember of members) {
+    const clean = rawMember.trim();
+    if (!clean || walletOwnerKey(clean) === SHARED_WALLET_OWNER) continue;
+    for (const def of getDefaultWalletsForOwner(clean)) {
+      const existing = byId.get(def.id);
+      if (!existing) {
+        byId.set(def.id, def);
+      } else if (existing.owner !== clean) {
+        // Keep casing synced if member casing changed
+        byId.set(def.id, { ...existing, owner: clean });
+      }
+    }
+  }
+
+  return [...byId.values()];
+}
+
+export function walletsForOwner(allWallets: Wallet[], owner: string): Wallet[] {
+  const targetKey = walletOwnerKey(owner);
+  return allWallets.filter((w) => walletOwnerKey(w.owner) === targetKey);
+}
+
+/** Maps a wallet ID or payment slot ("cash"|"card"|"ic"|"qr") into the matching wallet belonging to `owner`. */
+export function resolveWalletIdForOwner(
+  slotOrId: string | undefined,
+  owner: string,
+  allWallets: Wallet[],
+): string {
+  const targetKey = walletOwnerKey(owner);
+  const ownerList = allWallets.filter((w) => walletOwnerKey(w.owner) === targetKey);
+  if (slotOrId) {
+    const exactInOwner = ownerList.find((w) => w.id === slotOrId);
+    if (exactInOwner) return exactInOwner.id;
+
+    // Infer payment slot from `slotOrId` (e.g. "qr" or "u:anh bé:qr")
+    const srcWallet = allWallets.find((w) => w.id === slotOrId);
+    const slot: Payment | undefined =
+      srcWallet?.paymentSlot ??
+      (BASE_SLOTS.includes(slotOrId as Payment) ? (slotOrId as Payment) : undefined);
+    if (slot) {
+      const slotHit = ownerList.find((w) => w.paymentSlot === slot);
+      if (slotHit) return slotHit.id;
+    }
+  }
+  return ownerList[0]?.id ?? (targetKey === SHARED_WALLET_OWNER ? "cash" : memberBaseWalletId(owner, "cash"));
+}
+
+/** Resolves the true source wallet ID for an expense/income/transfer, routing personal items to that member's wallet! */
+export function resolveExpenseWalletId(e: Expense, allWallets: Wallet[]): string {
+  const txType = e.type ?? "expense";
+  if (txType === "transfer") {
+    if (e.walletId && allWallets.some((w) => w.id === e.walletId)) return e.walletId;
+    return resolveWalletIdForOwner(e.payment, SHARED_WALLET_OWNER, allWallets);
+  }
+  const owner =
+    e.scope === "personal" && (e.userName ?? "").trim() ? e.userName!.trim() : SHARED_WALLET_OWNER;
+  return resolveWalletIdForOwner(e.walletId ?? e.payment, owner, allWallets);
 }
 
 /* ---------- Recurring Rules (Khoản Thu / Chi định kỳ MISA) ---------- */
@@ -338,19 +447,27 @@ export interface WalletSummary {
   balance: number;
 }
 
-export function computeWalletSummaries(wallets: Wallet[], expenses: Expense[]): WalletSummary[] {
-  const list = ensureWallets(wallets);
+export function computeWalletSummaries(
+  wallets: Wallet[],
+  expenses: Expense[],
+  members: string[] = [],
+): WalletSummary[] {
+  // Collect any personal expense member names so their wallets are guaranteed to exist
+  const extraMembers = new Set<string>(members);
+  for (const e of expenses) {
+    if (e.scope === "personal" && (e.userName ?? "").trim()) extraMembers.add(e.userName!.trim());
+  }
+  const list = ensureOwnerWallets(wallets, [...extraMembers]);
   const map = new Map<string, WalletSummary>(
     list.map((w) => [
       w.id,
       { wallet: w, income: 0, expense: 0, transferIn: 0, transferOut: 0, balance: w.initialBalance },
     ]),
   );
-  const fallbackId = list[0]?.id ?? "cash";
 
   for (const e of expenses) {
     const txType = e.type ?? "expense";
-    const wId = e.walletId && map.has(e.walletId) ? e.walletId : map.has(e.payment) ? e.payment : fallbackId;
+    const wId = resolveExpenseWalletId(e, list);
     const entry = map.get(wId);
     if (txType === "income") {
       if (entry) {
@@ -453,7 +570,16 @@ export function generateDueRecurringExpenses(
 
 /** Exports transactions as a UTF-8 BOM CSV file that opens cleanly in Excel & Google Sheets. */
 export function exportTransactionsCsv(expenses: Expense[], wallets: Wallet[]): string {
-  const wMap = new Map(ensureWallets(wallets).map((w) => [w.id, w.name]));
+  const extraMembers = Array.from(
+    new Set(expenses.filter((e) => e.scope === "personal" && e.userName).map((e) => e.userName!.trim())),
+  );
+  const fullWallets = ensureOwnerWallets(wallets, extraMembers);
+  const wMap = new Map(fullWallets.map((w) => [w.id, w]));
+  const fmtW = (w: Wallet | undefined, fallback: string) => {
+    if (!w) return fallback;
+    const ownerTag = walletOwnerKey(w.owner) === SHARED_WALLET_OWNER ? "Chung" : w.owner;
+    return `${ownerTag} · ${w.name}`;
+  };
   const esc = (val: string | number | undefined) => {
     const s = String(val ?? "");
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -482,10 +608,11 @@ export function exportTransactionsCsv(expenses: Expense[], wallets: Wallet[]): s
           : txType === "transfer"
             ? "Chuyển khoản"
             : CATEGORY_BY_ID[e.category]?.label ?? e.category;
-      const fromName = wMap.get(e.walletId ?? e.payment) ?? e.payment;
+      const resolvedFromId = resolveExpenseWalletId(e, fullWallets);
+      const fromName = fmtW(wMap.get(resolvedFromId), e.payment);
       const walletLabel =
         txType === "transfer" && e.toWalletId
-          ? `${fromName} → ${wMap.get(e.toWalletId) ?? e.toWalletId}`
+          ? `${fromName} → ${fmtW(wMap.get(e.toWalletId), e.toWalletId)}`
           : fromName;
       const signedAmt = txType === "expense" ? -e.amount : e.amount;
       return [
