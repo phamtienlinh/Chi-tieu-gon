@@ -86,8 +86,10 @@ import {
   INCOME_CATEGORIES,
   INCOME_CATEGORY_BY_ID,
   PAYMENTS,
+  SHARED_WALLET_OWNER,
   TRANSFER_VISUAL,
   dayLabel,
+  ensureOwnerWallets,
   ensureWallets,
   exportTransactionsCsv,
   generateDueRecurringExpenses,
@@ -103,6 +105,8 @@ import {
   periodLabel,
   recallShop,
   rememberShop,
+  resolveExpenseWalletId,
+  resolveWalletIdForOwner,
   saveData,
   serializeBackup,
   setCurrency,
@@ -111,6 +115,8 @@ import {
   splitShare,
   suggestCategory,
   todayISO,
+  walletOwnerKey,
+  walletsForOwner,
   yearLabel,
   yen,
   type Budgets,
@@ -453,10 +459,33 @@ export function HomePage() {
     return u.toLowerCase() === target.toLowerCase();
   }, []);
 
-  // 1) Shared pool ("Chung"): all non-personal transactions (plus wallet transfers shown in Chung ledger)
+  const allWallets = useMemo(
+    () => ensureOwnerWallets(wallets, splitMembers),
+    [wallets, splitMembers],
+  );
+
+  const walletById = useMemo(
+    () => new Map(allWallets.map((w) => [w.id, w])),
+    [allWallets],
+  );
+
+  const transferTouchesOwner = useCallback(
+    (e: Expense, owner: string) => {
+      const targetKey = walletOwnerKey(owner);
+      const fromOwner = walletOwnerKey(walletById.get(e.walletId ?? e.payment)?.owner);
+      const toOwner = e.toWalletId ? walletOwnerKey(walletById.get(e.toWalletId)?.owner) : "";
+      return fromOwner === targetKey || toOwner === targetKey;
+    },
+    [walletById],
+  );
+
+  // 1) Shared pool ("Chung"): all non-personal expenses/incomes + transfers touching Chung wallets
   const sharedAllTransactions = useMemo(
-    () => expenses.filter((e) => e.scope !== "personal"),
-    [expenses],
+    () =>
+      expenses.filter((e) =>
+        e.type === "transfer" ? transferTouchesOwner(e, SHARED_WALLET_OWNER) : e.scope !== "personal",
+      ),
+    [expenses, transferTouchesOwner],
   );
   const sharedPeriodTransactions = useMemo(
     () =>
@@ -497,8 +526,12 @@ export function HomePage() {
   // 2) Active bucket transactions (Overview / TransactionList / Stats)
   const filteredTransactions = useMemo(() => {
     if (selectedUser === "all") return sharedAllTransactions;
-    return expenses.filter((e) => e.scope === "personal" && matchesUserName(e, selectedUser));
-  }, [expenses, sharedAllTransactions, selectedUser, matchesUserName]);
+    return expenses.filter((e) =>
+      e.type === "transfer"
+        ? selectedUser !== UNASSIGNED_FILTER && transferTouchesOwner(e, selectedUser)
+        : e.scope === "personal" && matchesUserName(e, selectedUser),
+    );
+  }, [expenses, sharedAllTransactions, selectedUser, matchesUserName, transferTouchesOwner]);
 
   const periodTransactions = useMemo(
     () =>
@@ -749,7 +782,7 @@ export function HomePage() {
   };
 
   const handleExportCsv = () => {
-    const csv = exportTransactionsCsv(expenses, wallets);
+    const csv = exportTransactionsCsv(expenses, allWallets);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -937,7 +970,7 @@ export function HomePage() {
             selectedUserLabel={selectedUserLabel}
             budgetTotal={effectiveBudgetTotal}
             byCat={byCat}
-            wallets={wallets}
+            wallets={allWallets}
             recent={periodTransactions.slice(0, 6)}
             onOpen={(e) => setEditor({ mode: "edit", expense: e })}
             onAll={() => setTab("list")}
@@ -950,7 +983,7 @@ export function HomePage() {
             month={month}
             periodMode={periodMode}
             items={periodTransactions}
-            wallets={wallets}
+            wallets={allWallets}
             onExportCsv={handleExportCsv}
             onAddOnDay={(dateIso) => setEditor({ mode: "manual", txType: "expense", presetDate: dateIso })}
             onOpen={(e) => setEditor({ mode: "edit", expense: e })}
@@ -980,12 +1013,14 @@ export function HomePage() {
         )}
         {tab === "budget" && (
           <PlanHubView
-            wallets={wallets}
+            wallets={allWallets}
             allExpenses={expenses}
             byCat={byCat}
             budgets={budgets}
             recurring={recurring}
             knownUsers={splitMembers}
+            selectedUser={selectedUser}
+            onSelectUser={setSelectedUser}
             periodMode={periodMode}
             onSaveWallets={saveWallets}
             onSetBudget={setBudget}
@@ -1046,7 +1081,7 @@ export function HomePage() {
         presetDate={editor?.presetDate}
         initial={editor?.expense}
         history={expenses}
-        wallets={wallets}
+        wallets={allWallets}
         defaultScope={editorDefaultScope}
         defaultUserName={editorDefaultUser}
         splitMembers={splitMembers}
@@ -1114,7 +1149,7 @@ export function HomePage() {
         activeRoom={activeSync?.room}
         expenses={expenses}
         budgets={budgets}
-        wallets={wallets}
+        wallets={allWallets}
         recurring={recurring}
         onExportCsv={handleExportCsv}
         onSyncNow={async (cfg) => {
@@ -1551,8 +1586,18 @@ function ExpenseRow({
 }) {
   const txType = e.type ?? "expense";
   const isPersonal = e.scope === "personal";
-  const walletName = wallets.find((w) => w.id === (e.walletId ?? e.payment))?.name;
-  const toWalletName = e.toWalletId ? wallets.find((w) => w.id === e.toWalletId)?.name : undefined;
+  const resolvedFromId = resolveExpenseWalletId(e, wallets);
+  const fromWallet = wallets.find((w) => w.id === resolvedFromId);
+  const toWallet = e.toWalletId ? wallets.find((w) => w.id === e.toWalletId) : undefined;
+  const walletName = fromWallet?.name;
+
+  const fmtTransferWallet = (w: Wallet | undefined) => {
+    if (!w) return "";
+    const crossOwner = walletOwnerKey(fromWallet?.owner) !== walletOwnerKey(toWallet?.owner);
+    if (!crossOwner) return w.name;
+    const ownerTag = walletOwnerKey(w.owner) === SHARED_WALLET_OWNER ? t("userCommon") : w.owner;
+    return `${ownerTag} · ${w.name}`;
+  };
 
   const incCat = txType === "income" ? INCOME_CATEGORY_BY_ID[e.incomeCategory ?? "other_in"] : null;
   const expCat = CATEGORY_BY_ID[e.category];
@@ -1563,7 +1608,7 @@ function ExpenseRow({
     txType === "income"
       ? incCat?.label ?? ""
       : txType === "transfer"
-        ? `${walletName ?? ""} → ${toWalletName ?? ""}`
+        ? `${fmtTransferWallet(fromWallet)} → ${fmtTransferWallet(toWallet)}`
         : expCat.label;
 
   return (
@@ -2447,16 +2492,67 @@ function ExpenseEditor({
   const [category, setCategory] = useState<CategoryId | null>(initial?.category ?? null);
   const [incomeCategory, setIncomeCategory] = useState<IncomeCategoryId>(initial?.incomeCategory ?? "salary");
   const [userPicked, setUserPicked] = useState(!!initial);
-  const [walletId, setWalletId] = useState<string>(initial?.walletId ?? initial?.payment ?? wallets[0]?.id ?? "cash");
-  const [toWalletId, setToWalletId] = useState<string>(
-    initial?.toWalletId ?? wallets.find((w) => w.id !== (initial?.walletId ?? "cash"))?.id ?? wallets[1]?.id ?? "card",
-  );
-  const [note, setNote] = useState(initial?.note ?? "");
   const [scope, setScope] = useState<ExpenseScope>(
     initial ? (initial.scope === "personal" ? "personal" : "shared") : defaultScope,
   );
   const [uploader, setUploader] = useState(initial ? (initial.userName ?? defaultUserName) : defaultUserName);
+
+  const formOwner = scope === "personal" && uploader.trim() ? uploader.trim() : SHARED_WALLET_OWNER;
+  const fullWallets = useMemo(
+    () =>
+      ensureOwnerWallets(
+        wallets,
+        uploader.trim() && !splitMembers.some((m) => m.toLowerCase() === uploader.trim().toLowerCase())
+          ? [...splitMembers, uploader.trim()]
+          : splitMembers,
+      ),
+    [wallets, splitMembers, uploader],
+  );
+  const ownerWallets = useMemo(() => walletsForOwner(fullWallets, formOwner), [fullWallets, formOwner]);
+
+  const walletGroups = useMemo(() => {
+    const groups: { key: string; label: string; list: Wallet[] }[] = [
+      {
+        key: SHARED_WALLET_OWNER,
+        label: t("walletGroupShared"),
+        list: walletsForOwner(fullWallets, SHARED_WALLET_OWNER),
+      },
+    ];
+    const memberNames = Array.from(
+      new Set([
+        ...splitMembers,
+        ...(uploader.trim() && walletOwnerKey(uploader) !== SHARED_WALLET_OWNER ? [uploader.trim()] : []),
+      ]),
+    );
+    for (const u of memberNames) {
+      const list = walletsForOwner(fullWallets, u);
+      if (list.length > 0) {
+        groups.push({ key: walletOwnerKey(u), label: t("walletGroupMember", { u }), list });
+      }
+    }
+    return groups;
+  }, [fullWallets, splitMembers, uploader]);
+
+  const [walletId, setWalletId] = useState<string>(() => {
+    if (initial) return resolveExpenseWalletId(initial, fullWallets);
+    const initOwner = defaultScope === "personal" && defaultUserName.trim() ? defaultUserName.trim() : SHARED_WALLET_OWNER;
+    return resolveWalletIdForOwner("cash", initOwner, fullWallets);
+  });
+  const [toWalletId, setToWalletId] = useState<string>(() => {
+    if (initial?.toWalletId) return initial.toWalletId;
+    const initOwner = defaultScope === "personal" && defaultUserName.trim() ? defaultUserName.trim() : SHARED_WALLET_OWNER;
+    const initList = walletsForOwner(fullWallets, initOwner);
+    return initList[1]?.id ?? fullWallets.find((w) => w.id !== initList[0]?.id)?.id ?? "card";
+  });
+  const [note, setNote] = useState(initial?.note ?? "");
   const [error, setError] = useState<string | null>(null);
+
+  // Whenever `formOwner` changes on non-transfer forms (e.g. toggling Chung <-> Chi riêng or switching Anh bé <-> Em bé),
+  // automatically remap `walletId` into that owner's matching wallet!
+  useEffect(() => {
+    if (txType === "transfer") return;
+    setWalletId((prev) => resolveWalletIdForOwner(prev, formOwner, fullWallets));
+  }, [formOwner, fullWallets, txType]);
 
   type Ocr =
     | { status: "idle" }
@@ -2514,7 +2610,7 @@ function ExpenseEditor({
       setUserPicked(true);
       if (past?.reason !== "history") filled.push("category");
       if (r.payment) {
-        setWalletId(r.payment);
+        setWalletId(resolveWalletIdForOwner(r.payment, formOwner, fullWallets));
         filled.push("payment");
       }
     }
@@ -2632,9 +2728,10 @@ function ExpenseEditor({
     const n = parseAmountInput(amount);
     if (!n || n <= 0) return setError(t("errAmount"));
 
-    const payFallback: Payment = (["cash", "card", "ic", "qr"] as Payment[]).includes(walletId as Payment)
-      ? (walletId as Payment)
-      : "cash";
+    const pickedWallet = fullWallets.find((w) => w.id === walletId);
+    const payFallback: Payment =
+      pickedWallet?.paymentSlot ??
+      ((["cash", "card", "ic", "qr"] as Payment[]).includes(walletId as Payment) ? (walletId as Payment) : "cash");
 
     if (txType === "transfer") {
       if (walletId === toWalletId) return setError(t("errSameWallet"));
@@ -2947,12 +3044,16 @@ function ExpenseEditor({
                   <select
                     value={walletId}
                     onChange={(e) => setWalletId(e.target.value)}
-                    className="flex h-10 w-full rounded-xl border bg-card px-2.5 text-sm font-medium"
+                    className="flex h-10 w-full rounded-xl border bg-card px-2 text-xs font-medium"
                   >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
+                    {walletGroups.map((g) => (
+                      <optgroup key={g.key} label={g.label}>
+                        {g.list.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
                 </div>
@@ -2961,12 +3062,16 @@ function ExpenseEditor({
                   <select
                     value={toWalletId}
                     onChange={(e) => setToWalletId(e.target.value)}
-                    className="flex h-10 w-full rounded-xl border bg-card px-2.5 text-sm font-medium"
+                    className="flex h-10 w-full rounded-xl border bg-card px-2 text-xs font-medium"
                   >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
+                    {walletGroups.map((g) => (
+                      <optgroup key={g.key} label={g.label}>
+                        {g.list.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
                 </div>
@@ -3091,7 +3196,7 @@ function ExpenseEditor({
                     }}
                     className="flex h-9 w-full rounded-md border bg-card px-2.5 text-xs font-medium"
                   >
-                    {wallets.map((w) => (
+                    {ownerWallets.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.name}
                       </option>
