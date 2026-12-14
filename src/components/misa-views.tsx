@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowRightLeft,
   CalendarDays,
@@ -30,14 +30,19 @@ import {
   CURRENCY_SYMBOL,
   INCOME_CATEGORIES,
   INCOME_CATEGORY_BY_ID,
+  SHARED_WALLET_OWNER,
   WALLET_KIND_ICON,
   compactAmount,
   computeWalletSummaries,
   dayLabel,
+  ensureOwnerWallets,
   getCurrency,
   newId,
   parseAmountInput,
+  resolveWalletIdForOwner,
   todayISO,
+  walletOwnerKey,
+  walletsForOwner,
   yen,
   type Budgets,
   type CategoryId,
@@ -248,6 +253,8 @@ export function PlanHubView({
   budgets,
   recurring,
   knownUsers,
+  selectedUser,
+  onSelectUser,
   periodMode,
   onSaveWallets,
   onSetBudget,
@@ -261,6 +268,8 @@ export function PlanHubView({
   budgets: Budgets;
   recurring: RecurringRule[];
   knownUsers: string[];
+  selectedUser: string;
+  onSelectUser: (u: string) => void;
   periodMode: PeriodMode;
   onSaveWallets: (next: Wallet[]) => void;
   onSetBudget: (id: CategoryId, v: number | null) => void;
@@ -269,6 +278,8 @@ export function PlanHubView({
   onOpenTransfer: () => void;
 }) {
   const [subTab, setSubTab] = useState<"wallets" | "budget" | "recurring">("wallets");
+  const activeOwner =
+    selectedUser === "all" || selectedUser === "__unassigned__" ? SHARED_WALLET_OWNER : selectedUser;
 
   return (
     <div className="space-y-4">
@@ -304,6 +315,9 @@ export function PlanHubView({
         <WalletsPanel
           wallets={wallets}
           allExpenses={allExpenses}
+          knownUsers={knownUsers}
+          activeOwner={activeOwner}
+          onSelectOwner={(owner) => onSelectUser(owner === SHARED_WALLET_OWNER ? "all" : owner)}
           onSaveWallets={onSaveWallets}
           onOpenTransfer={onOpenTransfer}
         />
@@ -316,6 +330,7 @@ export function PlanHubView({
           recurring={recurring}
           wallets={wallets}
           knownUsers={knownUsers}
+          activeOwner={activeOwner}
           onSaveRecurring={onSaveRecurring}
           onTriggerNow={onTriggerRecurringNow}
         />
@@ -324,21 +339,62 @@ export function PlanHubView({
   );
 }
 
-/* ---------- 1. Wallets Panel ---------- */
+/* ---------- 1. Wallets Panel (Separated per Chung / Anh bé / Em bé) ---------- */
 
 function WalletsPanel({
   wallets,
   allExpenses,
+  knownUsers,
+  activeOwner,
+  onSelectOwner,
   onSaveWallets,
   onOpenTransfer,
 }: {
   wallets: Wallet[];
   allExpenses: Expense[];
+  knownUsers: string[];
+  activeOwner: string;
+  onSelectOwner: (owner: string) => void;
   onSaveWallets: (next: Wallet[]) => void;
   onOpenTransfer: () => void;
 }) {
-  const summaries = useMemo(() => computeWalletSummaries(wallets, allExpenses), [wallets, allExpenses]);
+  const fullWallets = useMemo(() => ensureOwnerWallets(wallets, knownUsers), [wallets, knownUsers]);
+  const allSummaries = useMemo(
+    () => computeWalletSummaries(fullWallets, allExpenses, knownUsers),
+    [fullWallets, allExpenses, knownUsers],
+  );
+
+  const activeOwnerKey = walletOwnerKey(activeOwner);
+  const isSharedView = activeOwnerKey === SHARED_WALLET_OWNER;
+
+  const summaries = useMemo(
+    () => allSummaries.filter((s) => walletOwnerKey(s.wallet.owner) === activeOwnerKey),
+    [allSummaries, activeOwnerKey],
+  );
   const totalAssets = summaries.reduce((s, w) => s + w.balance, 0);
+
+  // Per-bucket balance cards (`Chung`, `Anh bé`, `Em bé`, ...) so user sees & switches all wallet buckets clearly!
+  const bucketTotals = useMemo(() => {
+    const buckets: { id: string; label: string; isShared: boolean; balance: number }[] = [
+      {
+        id: SHARED_WALLET_OWNER,
+        label: t("userCommon"),
+        isShared: true,
+        balance: allSummaries
+          .filter((s) => walletOwnerKey(s.wallet.owner) === SHARED_WALLET_OWNER)
+          .reduce((acc, s) => acc + s.balance, 0),
+      },
+      ...knownUsers.map((u) => ({
+        id: u,
+        label: u,
+        isShared: false,
+        balance: allSummaries
+          .filter((s) => walletOwnerKey(s.wallet.owner) === walletOwnerKey(u))
+          .reduce((acc, s) => acc + s.balance, 0),
+      })),
+    ];
+    return buckets;
+  }, [allSummaries, knownUsers]);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
@@ -349,7 +405,10 @@ function WalletsPanel({
   const [newKind, setNewKind] = useState<WalletKind>("bank");
   const [newInit, setNewInit] = useState("");
 
-  const baseIds = new Set(["cash", "card", "ic", "qr"]);
+  useEffect(() => {
+    setEditingId(null);
+    setAdding(false);
+  }, [activeOwnerKey]);
 
   const kindOptions: { id: WalletKind; label: string }[] = [
     { id: "cash", label: t("walletCash") },
@@ -361,17 +420,73 @@ function WalletsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="brutal rounded-3xl bg-lime-200 p-4 text-lime-950">
+      {bucketTotals.length > 1 && (
+        <div className="brutal rounded-3xl bg-card p-3">
+          <p className="mb-2 text-[11px] font-bold text-muted-foreground">{t("walletsByBucketTitle")}</p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {bucketTotals.map((b) => {
+              const active = walletOwnerKey(b.id) === activeOwnerKey;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onSelectOwner(b.id)}
+                  className={cn(
+                    "min-w-0 rounded-2xl border-2 p-2 text-left transition-colors",
+                    active
+                      ? "border-lime-950 bg-lime-900 text-lime-50 shadow-[2px_2px_0_0_rgb(26_46_5)]"
+                      : "border-lime-950/25 bg-lime-50/60 text-foreground hover:border-lime-950",
+                  )}
+                >
+                  <span className="flex items-center gap-1 text-[11px] font-extrabold">
+                    {b.isShared ? (
+                      <Users className="size-3 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <UserIcon className="size-3 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate">{b.label}</span>
+                  </span>
+                  <span
+                    className={cn(
+                      "mt-0.5 block truncate text-xs font-extrabold tabular-nums",
+                      !active && b.balance < 0 && "text-red-700",
+                    )}
+                  >
+                    {yen(b.balance)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div
+        className={cn(
+          "brutal rounded-3xl p-4",
+          isSharedView ? "bg-lime-200 text-lime-950" : "bg-sky-100 text-sky-950",
+        )}
+      >
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <p className="text-xs font-bold text-lime-900">{t("totalAssets")}</p>
-            <p className="mt-0.5 text-3xl font-extrabold tabular-nums">{yen(totalAssets)}</p>
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-xs font-bold opacity-85">
+              {isSharedView ? (
+                <Users className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <UserIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {isSharedView ? t("walletsOfShared") : t("walletsOfMember", { u: activeOwner })}
+              </span>
+            </p>
+            <p className="mt-0.5 truncate text-3xl font-extrabold tabular-nums">{yen(totalAssets)}</p>
           </div>
           <Button
             type="button"
             size="sm"
             onClick={onOpenTransfer}
-            className="gap-1.5 rounded-full border-2 border-lime-950 bg-lime-950 text-xs font-bold text-lime-50 hover:bg-lime-900"
+            className="shrink-0 gap-1.5 rounded-full border-2 border-lime-950 bg-lime-950 text-xs font-bold text-lime-50 hover:bg-lime-900"
           >
             <ArrowRightLeft className="size-3.5" aria-hidden="true" />
             {t("txTransfer")}
@@ -380,9 +495,12 @@ function WalletsPanel({
       </div>
 
       <ul className="space-y-2.5">
-        {summaries.map(({ wallet, income, expense, balance }) => {
+        {summaries.map(({ wallet, income, expense, transferIn, transferOut, balance }) => {
           const Icon = WALLET_KIND_ICON[wallet.kind] ?? WalletIcon;
           const isEditing = editingId === wallet.id;
+          const isBaseSlot = Boolean(wallet.paymentSlot);
+          const inTotal = income + transferIn;
+          const outTotal = expense + transferOut;
           return (
             <li key={wallet.id} className="brutal-sm rounded-2xl border-2 border-lime-950 bg-card p-3">
               {isEditing ? (
@@ -392,7 +510,7 @@ function WalletsPanel({
                     ev.preventDefault();
                     const initAmt = parseAmountInput(editInitial, true);
                     onSaveWallets(
-                      wallets.map((w) =>
+                      fullWallets.map((w) =>
                         w.id === wallet.id
                           ? { ...w, name: editName.trim() || w.name, initialBalance: initAmt }
                           : w,
@@ -439,18 +557,18 @@ function WalletsPanel({
                       <span className="truncate text-sm font-extrabold">{wallet.name}</span>
                       <span
                         className={cn(
-                          "text-base font-extrabold tabular-nums",
+                          "shrink-0 text-base font-extrabold tabular-nums",
                           balance < 0 ? "text-red-700" : "text-foreground",
                         )}
                       >
                         {yen(balance)}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-                      <span>
-                        {t("initialBalance")}: {yen(wallet.initialBalance)} · +{yen(income)} · -{yen(expense)}
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                      <span className="truncate">
+                        {t("initialBalance")}: {yen(wallet.initialBalance)} · +{yen(inTotal)} · -{yen(outTotal)}
                       </span>
-                      <span className="flex items-center gap-2">
+                      <span className="flex shrink-0 items-center gap-2">
                         <button
                           type="button"
                           aria-label={t("edit")}
@@ -463,11 +581,11 @@ function WalletsPanel({
                         >
                           <Pencil className="size-3.5" />
                         </button>
-                        {!baseIds.has(wallet.id) && (
+                        {!isBaseSlot && (
                           <button
                             type="button"
                             aria-label={t("delete")}
-                            onClick={() => onSaveWallets(wallets.filter((w) => w.id !== wallet.id))}
+                            onClick={() => onSaveWallets(fullWallets.filter((w) => w.id !== wallet.id))}
                             className="text-red-700 hover:underline"
                           >
                             <Trash2 className="size-3.5" />
@@ -495,8 +613,9 @@ function WalletsPanel({
               kind: newKind,
               initialBalance: parseAmountInput(newInit, true),
               color: WALLET_COLORS[newKind],
+              owner: isSharedView ? SHARED_WALLET_OWNER : activeOwner,
             };
-            onSaveWallets([...wallets, next]);
+            onSaveWallets([...fullWallets, next]);
             setNewName("");
             setNewInit("");
             setAdding(false);
@@ -532,7 +651,9 @@ function WalletsPanel({
             </div>
           </div>
           <div className="space-y-1">
-            <Label htmlFor="new-w-init">{t("initialBalance")} ({CURRENCY_SYMBOL[getCurrency()]})</Label>
+            <Label htmlFor="new-w-init">
+              {t("initialBalance")} ({CURRENCY_SYMBOL[getCurrency()]})
+            </Label>
             <Input
               id="new-w-init"
               inputMode="numeric"
@@ -542,8 +663,12 @@ function WalletsPanel({
             />
           </div>
           <div className="flex gap-2">
-            <Button type="submit" className="flex-1">{t("save")}</Button>
-            <Button type="button" variant="ghost" onClick={() => setAdding(false)}>{t("cancel")}</Button>
+            <Button type="submit" className="flex-1">
+              {t("save")}
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
+              {t("cancel")}
+            </Button>
           </div>
         </form>
       ) : (
@@ -554,7 +679,7 @@ function WalletsPanel({
           onClick={() => setAdding(true)}
         >
           <Plus className="size-4" aria-hidden="true" />
-          {t("addWalletBtn")}
+          {isSharedView ? t("addWalletForSharedBtn") : t("addWalletForMemberBtn", { u: activeOwner })}
         </Button>
       )}
     </div>
@@ -695,26 +820,53 @@ function RecurringPanel({
   recurring,
   wallets,
   knownUsers,
+  activeOwner,
   onSaveRecurring,
   onTriggerNow,
 }: {
   recurring: RecurringRule[];
   wallets: Wallet[];
   knownUsers: string[];
+  activeOwner: string;
   onSaveRecurring: (next: RecurringRule[]) => void;
   onTriggerNow: (rule: RecurringRule) => void;
 }) {
+  const isSharedActive = walletOwnerKey(activeOwner) === SHARED_WALLET_OWNER;
+  const fullWallets = useMemo(() => ensureOwnerWallets(wallets, knownUsers), [wallets, knownUsers]);
+
   const [adding, setAdding] = useState(false);
   const [type, setType] = useState<"expense" | "income">("expense");
-  const [scope, setScope] = useState<ExpenseScope>("shared");
-  const [userName, setUserName] = useState(knownUsers[0] ?? "");
+  const [scope, setScope] = useState<ExpenseScope>(isSharedActive ? "shared" : "personal");
+  const [userName, setUserName] = useState(isSharedActive ? (knownUsers[0] ?? "") : activeOwner);
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState<CategoryId>("household");
   const [incomeCategory, setIncomeCategory] = useState<IncomeCategoryId>("salary");
-  const [walletId, setWalletId] = useState(wallets[0]?.id ?? "card");
+
+  const formOwner = scope === "personal" && userName.trim() ? userName.trim() : SHARED_WALLET_OWNER;
+  const formWallets = useMemo(() => walletsForOwner(fullWallets, formOwner), [fullWallets, formOwner]);
+  const [walletId, setWalletId] = useState(() => resolveWalletIdForOwner("card", formOwner, fullWallets));
   const [freq, setFreq] = useState<RecurringFreq>("monthly");
   const [dayOfMonth, setDayOfMonth] = useState("25");
+
+  useEffect(() => {
+    setScope(isSharedActive ? "shared" : "personal");
+    if (!isSharedActive) setUserName(activeOwner);
+  }, [activeOwner, isSharedActive]);
+
+  useEffect(() => {
+    setWalletId((prev) => resolveWalletIdForOwner(prev, formOwner, fullWallets));
+  }, [formOwner, fullWallets]);
+
+  const visibleRecurring = useMemo(
+    () =>
+      recurring.filter((r) =>
+        isSharedActive
+          ? r.scope !== "personal"
+          : r.scope === "personal" && walletOwnerKey(r.userName) === walletOwnerKey(activeOwner),
+      ),
+    [recurring, isSharedActive, activeOwner],
+  );
 
   return (
     <div className="space-y-4">
@@ -723,11 +875,11 @@ function RecurringPanel({
         <p className="text-xs text-muted-foreground">{t("recurringHint")}</p>
       </div>
 
-      {recurring.length === 0 && !adding ? (
+      {visibleRecurring.length === 0 && !adding ? (
         <EmptyState icon={CalendarDays} title={t("emptyRecurring")} className="py-6" />
       ) : (
         <ul className="space-y-2.5">
-          {recurring.map((r) => {
+          {visibleRecurring.map((r) => {
             const isIncome = r.type === "income";
             const catName = isIncome
               ? INCOME_CATEGORY_BY_ID[r.incomeCategory ?? "salary"]?.label
@@ -952,7 +1104,7 @@ function RecurringPanel({
                 onChange={(e) => setWalletId(e.target.value)}
                 className="flex h-9 w-full rounded-md border bg-background px-2 text-xs"
               >
-                {wallets.map((w) => (
+                {formWallets.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name}
                   </option>
